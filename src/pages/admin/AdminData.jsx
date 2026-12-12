@@ -104,7 +104,10 @@ export function AdminDataProvider({ children }) {
     [state.admins]
   );
 
-  const value = { ...state, reload, adminMonthly, actualMonths, stats, adminName };
+  // `users` is real investors only, so every total, chart and list in the
+  // console leaves demo accounts out; `allUsers` (Investors page) has both.
+  const realUsers = useMemo(() => state.users.filter((u) => !u.demo), [state.users]);
+  const value = { ...state, users: realUsers, allUsers: state.users, reload, adminMonthly, actualMonths, stats, adminName };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

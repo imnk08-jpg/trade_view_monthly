@@ -30,7 +30,7 @@ export default async function handler(req, res) {
 
   if (req.method === 'POST') {
     if (!(await requireAdmin(req, res))) return;
-    const { name, phone, startDate, initialAmount, adminPhone } = req.body || {};
+    const { name, phone, startDate, initialAmount, adminPhone, demo } = req.body || {};
     const normalizedPhone = normalizePhone(phone);
     if (!name || normalizedPhone.length !== 10 || !startDate || !(Number(initialAmount) > 0) || !adminPhone) {
       res.status(400).json({ error: 'name, phone, startDate, initialAmount, and adminPhone are required' });
@@ -54,6 +54,11 @@ export default async function handler(req, res) {
       adminPhone,
       contributions: [{ date: startDate, amount: Number(initialAmount) }],
       payouts: [],
+      // Demo account: sees the admin's real monthly returns but picks their
+      // own amount and start date on the dashboard (kept in their browser,
+      // never saved). The contribution above is only the starting suggestion.
+      // Admin totals, profit and payouts leave demo accounts out.
+      ...(demo ? { demo: true } : {}),
       createdAt: new Date().toISOString(),
     };
     users.push(user);

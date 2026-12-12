@@ -31,8 +31,13 @@ const SORTS = {
 };
 
 export default function UsersTab() {
-  const { users, admins, stats, adminName, reload } = useAdminData();
+  const { allUsers: users, admins, stats, adminName, reload } = useAdminData();
   const toast = useToast();
+  // Real investors and demo accounts are listed separately so demo figures
+  // never mix into the totals above the table.
+  const [kind, setKind] = useState('real');
+  const demoCount = users.filter((u) => u.demo).length;
+  const showing = demoCount ? kind : 'real';
   const [toDelete, setToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [query, setQuery] = useState('');
@@ -44,7 +49,7 @@ export default function UsersTab() {
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = users.filter(
-      (u) => (!adminFilter || u.adminPhone === adminFilter) && (!q || u.name.toLowerCase().includes(q) || u.phone.includes(q.replace(/\D/g, '') || '~'))
+      (u) => (showing === 'demo') === !!u.demo && (!adminFilter || u.adminPhone === adminFilter) && (!q || u.name.toLowerCase().includes(q) || u.phone.includes(q.replace(/\D/g, '') || '~'))
     );
     const get = SORTS[sort].get;
     return filtered.sort((a, b) => {
@@ -53,7 +58,7 @@ export default function UsersTab() {
       if (sort === 'name') return va.localeCompare(vb);
       return vb > va ? 1 : vb < va ? -1 : 0;
     });
-  }, [users, stats, query, adminFilter, sort]);
+  }, [users, stats, query, adminFilter, sort, showing]);
 
   const sum = (k) => rows.reduce((t, u) => t + stats.get(u.id)[k], 0);
   const selectedUser = users.find((u) => u.id === selectedId);
@@ -61,7 +66,7 @@ export default function UsersTab() {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MiniStat label="Investors" value={rows.length} />
+        <MiniStat label={showing === 'demo' ? 'Demo accounts' : 'Investors'} value={rows.length} />
         <MiniStat label="Invested" value={inr(sum('invested'))} />
         <MiniStat label="Current value" value={inr(sum('value'))} />
         <MiniStat label="Lifetime profit" value={inr(sum('lifetimeProfit'), { sign: true })} tone={sum('lifetimeProfit')} />
@@ -69,6 +74,17 @@ export default function UsersTab() {
 
       <Panel flush>
         <div className="flex flex-wrap items-center gap-3 px-5 sm:px-6 py-4 border-b border-white/[0.06]">
+          {demoCount > 0 && (
+            <Segmented
+              size="md"
+              value={showing}
+              onChange={setKind}
+              options={[
+                { value: 'real', label: `Investors (${users.length - demoCount})` },
+                { value: 'demo', label: `Demo (${demoCount})` },
+              ]}
+            />
+          )}
           <div className="relative flex-1 min-w-[12rem]">
             <Icon name="search" className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input className="input !pl-9" placeholder="Search name or phone…" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -122,6 +138,11 @@ export default function UsersTab() {
                           <div className="min-w-0">
                             <p className="font-medium text-white truncate">
                               {u.name}
+                              {u.demo && (
+                                <Pill tone="info" className="ml-2 !text-[10px]">
+                                  Demo
+                                </Pill>
+                              )}
                               {u.actualReturn && (
                                 <Pill tone="violet" className="ml-2 !text-[10px]">
                                   Actual %
@@ -192,8 +213,16 @@ export default function UsersTab() {
             }
           }}
         >
-          This permanently deletes {toDelete.name}’s record (+91 {toDelete.phone}), including{' '}
-          <b className="num">{inr(stats.get(toDelete.id).invested)}</b> of fund history and all payouts. They won’t be able to sign in. <b>This can’t be undone.</b>
+          {toDelete.demo ? (
+            <>
+              This deletes the demo account for +91 {toDelete.phone}. They won’t be able to sign in. <b>This can’t be undone.</b>
+            </>
+          ) : (
+            <>
+              This permanently deletes {toDelete.name}’s record (+91 {toDelete.phone}), including{' '}
+              <b className="num">{inr(stats.get(toDelete.id).invested)}</b> of fund history and all payouts. They won’t be able to sign in. <b>This can’t be undone.</b>
+            </>
+          )}
         </ConfirmDialog>
       )}
       {selectedUser && <UserDetailModal key={selectedUser.id} user={selectedUser} onClose={() => setSelectedId(null)} />}
@@ -212,9 +241,18 @@ function MiniStat({ label, value, tone }) {
 
 // ---------- add investor ----------
 
+// Where a demo account starts by default: ₹5,00,000 from the first month
+// with a recorded return, so their dashboard opens on the full track record.
+const DEMO_AMOUNT = 500000;
+function demoStartDate(monthlyReturns, adminPhone) {
+  const months = monthlyReturns.filter((r) => r.adminPhone === adminPhone).map((r) => r.month).sort();
+  return months.length ? `${months[0]}-01` : todayLocal();
+}
+
 function AddUserModal({ onClose }) {
-  const { admins, reload } = useAdminData();
+  const { admins, monthlyReturns, reload } = useAdminData();
   const toast = useToast();
+  const [demo, setDemo] = useState(false);
   const [form, setForm] = useState({ name: '', phone: '', startDate: todayLocal(), initialAmount: '', adminPhone: admins[0]?.phone || '' });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -226,9 +264,12 @@ function AddUserModal({ onClose }) {
     setSaving(true);
     setError('');
     try {
-      await api.createUser({ ...form, phone: phoneDigits, initialAmount: Number(form.initialAmount) });
+      const payload = demo
+        ? { ...form, demo: true, startDate: demoStartDate(monthlyReturns, form.adminPhone), initialAmount: DEMO_AMOUNT }
+        : { ...form, initialAmount: Number(form.initialAmount) };
+      await api.createUser({ ...payload, phone: phoneDigits });
       await reload();
-      toast(`${form.name} added`);
+      toast(demo ? `Demo account added for ${form.name}` : `${form.name} added`);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -237,23 +278,40 @@ function AddUserModal({ onClose }) {
   }
 
   return (
-    <Modal title="Add investor" subtitle="They’ll sign in with this mobile number" onClose={onClose}>
+    <Modal title={demo ? 'Add demo account' : 'Add investor'} subtitle="They’ll sign in with this mobile number" onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        <Segmented
+          size="md"
+          value={demo ? 'demo' : 'real'}
+          onChange={(v) => setDemo(v === 'demo')}
+          options={[
+            { value: 'real', label: 'Investor' },
+            { value: 'demo', label: 'Demo account' },
+          ]}
+        />
+        {demo && (
+          <p className="rounded-xl bg-cyan-400/[0.06] ring-1 ring-inset ring-cyan-400/20 p-3 text-xs text-zinc-300">
+            A demo account sees your real monthly returns and picks its own amount and start date on the dashboard, to see what it would have earned.
+            Nothing they choose is saved, and demo accounts stay out of your totals, profit and payouts.
+          </p>
+        )}
         <Field label="Full name">
           <input required autoFocus className="input" value={form.name} onChange={set('name')} placeholder="e.g. Priya Sharma" />
         </Field>
         <Field label="Mobile number" hint={form.phone && phoneDigits.length !== 10 ? 'Needs 10 digits' : null}>
           <input required inputMode="numeric" className="input num" value={form.phone} onChange={set('phone')} placeholder="98765 43210" />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Start date">
-            <input required type="date" className="input" value={form.startDate} onChange={set('startDate')} />
-          </Field>
-          <Field label="Initial amount (₹)">
-            <input required type="number" min="1" className="input num" value={form.initialAmount} onChange={set('initialAmount')} placeholder="100000" />
-          </Field>
-        </div>
-        <Field label="Managed by">
+        {!demo && (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Start date">
+              <input required type="date" className="input" value={form.startDate} onChange={set('startDate')} />
+            </Field>
+            <Field label="Initial amount (₹)">
+              <input required type="number" min="1" className="input num" value={form.initialAmount} onChange={set('initialAmount')} placeholder="100000" />
+            </Field>
+          </div>
+        )}
+        <Field label={demo ? 'Show returns of' : 'Managed by'}>
           <select required className="input" value={form.adminPhone} onChange={set('adminPhone')}>
             <option value="">Select an admin</option>
             {admins.map((a) => (
@@ -265,7 +323,7 @@ function AddUserModal({ onClose }) {
         </Field>
         {error && <ErrorText>{error}</ErrorText>}
         <button type="submit" disabled={saving || phoneDigits.length !== 10} className="btn-primary w-full">
-          {saving && <Spinner />} Add investor
+          {saving && <Spinner />} {demo ? 'Add demo account' : 'Add investor'}
         </button>
       </form>
     </Modal>
@@ -323,12 +381,19 @@ function UserDetailModal({ user, onClose }) {
           size="md"
           value={section}
           onChange={setSection}
-          options={[
-            { value: 'overview', label: 'Overview' },
-            { value: 'funds', label: 'Funds' },
-            { value: 'exceptions', label: 'Return rule' },
-            { value: 'manage', label: 'Manage' },
-          ]}
+          options={
+            user.demo
+              ? [
+                  { value: 'overview', label: 'Overview' },
+                  { value: 'manage', label: 'Manage' },
+                ]
+              : [
+                  { value: 'overview', label: 'Overview' },
+                  { value: 'funds', label: 'Funds' },
+                  { value: 'exceptions', label: 'Return rule' },
+                  { value: 'manage', label: 'Manage' },
+                ]
+          }
         />
         <button className="btn-ghost btn-sm" onClick={viewAsInvestor}>
           <Icon name="eye" className="w-3.5 h-3.5" /> View as investor
@@ -337,13 +402,19 @@ function UserDetailModal({ user, onClose }) {
 
       {section === 'overview' && (
         <div className="space-y-5">
+          {user.demo && (
+            <p className="rounded-xl bg-cyan-400/[0.06] ring-1 ring-inset ring-cyan-400/20 p-3 text-xs text-zinc-300">
+              <Pill tone="info" className="mr-2 !text-[10px]">Demo</Pill>
+              Figures below are the default {inr(user.contributions?.[0]?.amount)} from {dateLabel(user.contributions?.[0]?.date)}. On their dashboard they can try any amount and start date. Not counted in your totals.
+            </p>
+          )}
           <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.06] p-4">
             <Stat label="Invested" value={inr(s.invested)} />
             <Stat label="Value" value={inr(s.value)} />
             <Stat label="Lifetime profit" value={inr(s.lifetimeProfit, { sign: true })} tone={Math.round(s.lifetimeProfit)} />
             <Stat label="Available profit" value={inr(s.availableProfit)} sub="can be paid out" />
           </dl>
-          <ReturnRuleCard user={user} busy={busy} run={run} onDetails={() => setSection('exceptions')} />
+          {!user.demo && <ReturnRuleCard user={user} busy={busy} run={run} onDetails={() => setSection('exceptions')} />}
           {s.series.length ? <GrowthChart series={s.series} /> : <EmptyState title="No results yet">Figures appear once a monthly return is recorded.</EmptyState>}
         </div>
       )}

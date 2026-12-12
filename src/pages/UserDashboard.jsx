@@ -46,6 +46,9 @@ export default function UserDashboard() {
   const [rates, setRates] = useState({ fd: 0, mf: 0 });
   const [range, setRange] = useState(0);
   const [compare, setCompare] = useState({ fd: false, mf: false });
+  // Demo accounts pick their own amount and start date ("what if I had
+  // invested..."). Kept in this browser only, never saved to the server.
+  const [demoPlan, setDemoPlan] = useState(null);
 
   useEffect(() => {
     const phone = getUserPhone();
@@ -63,6 +66,7 @@ export default function UserDashboard() {
           api.getSettings().catch(() => null),
         ]);
         setData({ user, monthlyReturns, overrides, hasRates: !!settings });
+        if (user.demo) setDemoPlan(loadDemoPlan(user));
         if (settings) setRates({ fd: Number(settings.fdRate) || 0, mf: Number(settings.mfRate) || 0 });
         setState({ loading: false, error: '' });
       } catch (err) {
@@ -73,21 +77,34 @@ export default function UserDashboard() {
 
   const adminMonthly = useMemo(() => (data ? buildAdminMonthly(data.monthlyReturns) : null), [data]);
 
+  // The investor as the figures see them: for a demo account, one investment
+  // of their chosen amount on their chosen date, and no payouts.
+  const viewUser = useMemo(() => {
+    if (!data) return null;
+    if (!data.user.demo || !demoPlan) return data.user;
+    return { ...data.user, contributions: [{ date: demoPlan.date, amount: demoPlan.amount }], payouts: [] };
+  }, [data, demoPlan]);
+
   const { series, contributions, payoutBreakdown } = useMemo(() => {
-    if (!data || !adminMonthly) return { series: [], contributions: [], payoutBreakdown: [] };
+    if (!viewUser || !adminMonthly) return { series: [], contributions: [], payoutBreakdown: [] };
     return buildUserMonthlySeries(
-      data.user.id,
-      data.user.adminPhone,
-      data.user.contributions,
-      data.user.payouts,
+      viewUser.id,
+      viewUser.adminPhone,
+      viewUser.contributions,
+      viewUser.payouts,
       adminMonthly,
       data.overrides,
       rates.fd,
       rates.mf,
       undefined,
-      { userActual: !!data.user.actualReturn, actualMonths: buildActualMonths(data.monthlyReturns).get(data.user.adminPhone) }
+      { userActual: !!viewUser.actualReturn, actualMonths: buildActualMonths(data.monthlyReturns).get(viewUser.adminPhone) }
     );
-  }, [data, adminMonthly, rates]);
+  }, [viewUser, data, adminMonthly, rates]);
+
+  function changeDemoPlan(plan) {
+    setDemoPlan(plan);
+    saveDemoPlan(data.user, plan);
+  }
 
   function logout() {
     clearUserPhone();
@@ -97,7 +114,8 @@ export default function UserDashboard() {
   if (state.loading) return <LoadingSkeleton />;
   if (state.error) return <ErrorScreen message={state.error} onBack={logout} />;
 
-  const { user } = data;
+  const user = viewUser;
+  const isDemo = !!user.demo;
   const latest = series[series.length - 1];
   const invested = latest?.principal || 0;
   const currentValue = latest?.strategyValue || 0;
@@ -118,6 +136,10 @@ export default function UserDashboard() {
   // A month counts once its return is recorded (or a fixed amount is set);
   // the month in progress would otherwise read as a flat 0% month.
   const adminMonths = adminMonthly.get(user.adminPhone);
+  const recordedMonths = [...(adminMonths?.keys() || [])].sort();
+  const demoRange = recordedMonths.length
+    ? { min: `${recordedMonths[0]}-01`, max: endOfMonthDate(recordedMonths[recordedMonths.length - 1]) }
+    : null;
   const isRecorded = (m) =>
     !!adminMonths?.has(m) || data.overrides.some((o) => o.userId === user.id && o.month === m && o.amount != null);
   const pending = new Set(series.filter((s) => !isRecorded(s.month)).map((s) => s.month));
@@ -155,7 +177,7 @@ export default function UserDashboard() {
           <div>
             <p className="hud">{greeting()}</p>
             <h1 className="mt-1 font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
-              Welcome back, <span className="text-neon">{firstName}</span>
+              {isDemo ? 'Welcome' : 'Welcome back'}, <span className="text-neon">{firstName}</span>
             </h1>
           </div>
           {lastRecorded && (
@@ -164,6 +186,10 @@ export default function UserDashboard() {
             </span>
           )}
         </div>
+
+        {isDemo && demoPlan && demoRange && (
+          <DemoPlanner plan={demoPlan} range={demoRange} defaultPlan={defaultDemoPlan(data.user)} onChange={changeDemoPlan} />
+        )}
 
         {series.length === 0 ? (
           <Panel>
@@ -181,7 +207,7 @@ export default function UserDashboard() {
               </div>
               <div className="relative grid lg:grid-cols-[1.3fr_1fr] gap-6 p-6 sm:p-8">
                 <div>
-                  <p className="hud text-cyan-300/80">Current portfolio value</p>
+                  <p className="hud text-cyan-300/80">{isDemo ? 'What it would be worth today' : 'Current portfolio value'}</p>
                   <p className="mt-3 font-display text-5xl sm:text-6xl font-semibold tracking-tight text-white num [text-shadow:0_0_40px_rgba(34,211,238,0.35)]">
                     <AnimatedNumber value={currentValue} format={inr} />
                   </p>
@@ -505,6 +531,186 @@ function ActivityRow({ event }) {
 }
 
 const round2 = (n) => Math.round((n || 0) * 100) / 100;
+
+// ---------- demo accounts ----------
+
+const DEMO_PRESET_AMOUNTS = [50000, 100000, 500000, 1000000];
+
+function defaultDemoPlan(user) {
+  const c = user.contributions?.[0];
+  return { amount: Number(c?.amount) || 500000, date: c?.date || todayLocal() };
+}
+
+const demoKey = (user) => `df_demo_plan_${user.phone}`;
+
+function loadDemoPlan(user) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(demoKey(user)) || 'null');
+    if (saved && Number(saved.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(saved.date || '')) {
+      return { amount: Number(saved.amount), date: saved.date };
+    }
+  } catch {
+    // ignore a corrupt saved plan
+  }
+  return defaultDemoPlan(user);
+}
+
+function saveDemoPlan(user, plan) {
+  try {
+    localStorage.setItem(demoKey(user), JSON.stringify(plan));
+  } catch {
+    // storage full or blocked: the plan just won't be remembered
+  }
+}
+
+function endOfMonthDate(month) {
+  const [y, m] = month.split('-').map(Number);
+  return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+}
+
+function monthsBefore(n) {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
+const clampDate = (date, { min, max }) => (date < min ? min : date > max ? max : date);
+
+function DemoPlanner({ plan, range, defaultPlan, onChange }) {
+  const [amount, setAmount] = useState(String(plan.amount));
+  const n = Number(amount);
+  const amountOk = Number.isFinite(n) && n >= 1000 && n <= 100000000;
+  const date = clampDate(plan.date, range);
+
+  function setAmountText(text) {
+    const clean = text.replace(/[^\d]/g, '');
+    setAmount(clean);
+    const v = Number(clean);
+    if (v >= 1000 && v <= 100000000) onChange({ ...plan, amount: v, date });
+  }
+  const pickAmount = (v) => {
+    setAmount(String(v));
+    onChange({ ...plan, amount: v, date });
+  };
+  const pickDate = (d) => d && onChange({ ...plan, amount: amountOk ? n : plan.amount, date: clampDate(d, range) });
+
+  const datePresets = [
+    { label: '6 months ago', date: clampDate(monthsBefore(6), range) },
+    { label: '1 year ago', date: clampDate(monthsBefore(12), range) },
+    { label: 'From the start', date: range.min },
+  ];
+  const isDefault = plan.amount === defaultPlan.amount && date === clampDate(defaultPlan.date, range);
+
+  return (
+    // Violet/fuchsia instead of the dashboard's cyan, so it reads as the one
+    // panel you interact with rather than another read-only card.
+    <section className="relative overflow-hidden rounded-2xl p-5 sm:p-6 animate-rise bg-gradient-to-br from-violet-600/25 via-fuchsia-600/10 to-violet-950/30 ring-1 ring-inset ring-violet-300/40 shadow-[0_0_50px_-12px_rgba(192,132,252,0.6)]">
+      <div aria-hidden className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full bg-fuchsia-500/20 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute -left-16 -bottom-24 h-64 w-64 rounded-full bg-violet-500/20 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-fuchsia-300/90 to-transparent bg-[length:200%_100%] animate-sheen" />
+
+      <div className="relative flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
+        <div className="flex w-full sm:w-auto min-w-0 sm:flex-1 items-start gap-4">
+          <span className="hidden sm:grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-violet-400 to-fuchsia-500 text-white shadow-[0_0_24px_rgba(217,70,239,0.55)]">
+            <Icon name="bolt" className="w-6 h-6" />
+          </span>
+          <div>
+            <p className="inline-flex items-center gap-2 rounded-full bg-fuchsia-400/15 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-fuchsia-200 ring-1 ring-inset ring-fuchsia-300/30">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-fuchsia-300 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-fuchsia-300" />
+              </span>
+              Interactive · try it yourself
+            </p>
+            <h2 className="mt-2 font-display text-2xl font-semibold text-white">What if you had invested…</h2>
+            <p className="mt-1 text-sm text-violet-100/70">
+              Change the amount or start date. Everything below updates instantly from the real monthly returns. Nothing is saved or invested.
+            </p>
+          </div>
+        </div>
+        {!isDefault && (
+          <button
+            className="btn-ghost btn-sm"
+            onClick={() => {
+              setAmount(String(defaultPlan.amount));
+              onChange({ ...defaultPlan, date: clampDate(defaultPlan.date, range) });
+            }}
+          >
+            Reset
+          </button>
+        )}
+      </div>
+
+      <div className="relative mt-5 grid gap-4 md:grid-cols-2">
+        <div className="rounded-xl bg-black/25 p-4 ring-1 ring-inset ring-violet-300/20">
+          <label className="hud !text-violet-200/80" htmlFor="demo-amount">
+            Amount (₹)
+          </label>
+          <input
+            id="demo-amount"
+            inputMode="numeric"
+            className="input num mt-2 text-lg !border-violet-300/40 focus:!border-fuchsia-300/70 focus:!ring-fuchsia-400/20"
+            value={amount}
+            onChange={(e) => setAmountText(e.target.value)}
+            aria-invalid={!amountOk}
+          />
+          <p className={`mt-1.5 text-xs ${amountOk ? 'text-zinc-500' : 'text-rose-300'}`}>
+            {amountOk ? inr(n) : 'Enter between ₹1,000 and ₹10,00,00,000'}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {DEMO_PRESET_AMOUNTS.map((v) => (
+              <Chip key={v} active={amountOk && n === v} onClick={() => pickAmount(v)}>
+                {inr(v)}
+              </Chip>
+            ))}
+          </div>
+        </div>
+        <div className="rounded-xl bg-black/25 p-4 ring-1 ring-inset ring-violet-300/20">
+          <label className="hud !text-violet-200/80" htmlFor="demo-date">
+            Start date
+          </label>
+          <input
+            id="demo-date"
+            type="date"
+            className="input mt-2 !border-violet-300/40 focus:!border-fuchsia-300/70 focus:!ring-fuchsia-400/20 [color-scheme:dark]"
+            min={range.min}
+            max={range.max}
+            value={date}
+            onChange={(e) => pickDate(e.target.value)}
+          />
+          <p className="mt-1.5 text-xs text-zinc-500">
+            Returns are available from {dateLabel(range.min)} to {dateLabel(range.max)}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {datePresets.map((p) => (
+              <Chip key={p.label} active={date === p.date} onClick={() => pickDate(p.date)}>
+                {p.label}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Chip({ active, onClick, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`rounded-full px-3 py-1 text-xs font-medium num ring-1 ring-inset transition ${
+        active
+          ? 'bg-fuchsia-400/20 text-fuchsia-100 ring-fuchsia-300/50 shadow-[0_0_12px_rgba(232,121,249,0.35)]'
+          : 'bg-white/[0.04] text-violet-100/70 ring-violet-300/20 hover:text-white hover:ring-fuchsia-300/40'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 function firstDate(contributions) {
   return (contributions || []).reduce((min, c) => (!min || c.date < min ? c.date : min), null);
