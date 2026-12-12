@@ -1,40 +1,29 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../../lib/api.js';
-import { Field } from './UsersTab.jsx';
+import { useAdminData } from './AdminData.jsx';
+import { Panel, Field, Avatar, Spinner, useToast } from '../../components/ui.jsx';
+import { inr } from '../../lib/format.js';
+import { ErrorText } from './UsersTab.jsx';
 
 export default function AdminsTab() {
-  const [admins, setAdmins] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { admins, users, stats, reload } = useAdminData();
+  const toast = useToast();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-
-  async function load() {
-    setLoading(true);
-    try {
-      setAdmins(await api.listAdmins());
-      setError('');
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
+  const digits = phone.replace(/\D/g, '').slice(-10);
 
   async function submit(e) {
     e.preventDefault();
     setSaving(true);
     setError('');
     try {
-      await api.addAdmin({ name, phone });
+      await api.addAdmin({ name, phone: digits });
+      await reload();
+      toast(`${name} can now sign in as an admin`);
       setName('');
       setPhone('');
-      load();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -43,59 +32,49 @@ export default function AdminsTab() {
   }
 
   return (
-    <div className="grid md:grid-cols-2 gap-6">
-      <div>
-        <h2 className="text-sm font-medium text-zinc-300 mb-3">
-          {admins.length} admin{admins.length === 1 ? '' : 's'}
-        </h2>
-        {loading ? (
-          <p className="text-sm text-zinc-500">Loading...</p>
-        ) : (
-          <div className="bg-zinc-900/60 rounded-2xl border border-white/10 overflow-hidden">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-zinc-500 border-b border-white/10 bg-white/5">
-                  <th className="py-2 px-4">Name</th>
-                  <th className="py-2 px-4">Phone</th>
-                </tr>
-              </thead>
-              <tbody>
-                {admins.map((a) => (
-                  <tr key={a.phone} className="border-b border-white/5 last:border-0">
-                    <td className="py-2 px-4 font-medium text-white">{a.name}</td>
-                    <td className="py-2 px-4 text-zinc-300">{a.phone}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+    <div className="grid xl:grid-cols-5 gap-6 items-start">
+      <div className="xl:col-span-3 grid sm:grid-cols-2 gap-4">
+        {admins.map((a) => {
+          const theirs = users.filter((u) => u.adminPhone === a.phone);
+          const value = theirs.reduce((t, u) => t + stats.get(u.id).value, 0);
+          return (
+            <div key={a.phone} className="glass p-5 animate-rise">
+              <div className="flex items-center gap-3">
+                <Avatar name={a.name} size="lg" />
+                <div className="min-w-0">
+                  <p className="font-display font-semibold text-white truncate">{a.name}</p>
+                  <p className="text-xs num text-zinc-500">+91 {a.phone}</p>
+                </div>
+              </div>
+              <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-white/[0.06] pt-4">
+                <div>
+                  <dt className="hud">Investors</dt>
+                  <dd className="mt-1 text-lg font-semibold num text-white">{theirs.length}</dd>
+                </div>
+                <div>
+                  <dt className="hud">Value managed</dt>
+                  <dd className="mt-1 text-lg font-semibold num text-white truncate">{inr(value)}</dd>
+                </div>
+              </dl>
+            </div>
+          );
+        })}
       </div>
 
-      <div>
-        <h2 className="text-sm font-medium text-zinc-300 mb-3">Add Admin</h2>
-        <div className="bg-zinc-900/60 rounded-2xl border border-white/10 p-6">
-          <form onSubmit={submit} className="space-y-4">
-            <Field label="Name">
-              <input required className="input" value={name} onChange={(e) => setName(e.target.value)} />
-            </Field>
-            <Field label="Phone">
-              <input required className="input" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            </Field>
-            {error && <p className="text-sm text-rose-400">{error}</p>}
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full rounded-lg bg-gradient-to-r from-fuchsia-500 to-cyan-500 text-white text-sm font-medium py-2.5 hover:brightness-110 transition disabled:opacity-50"
-            >
-              {saving ? 'Saving...' : 'Add Admin'}
-            </button>
-            <p className="text-xs text-zinc-500">
-              New admins share the same admin PIN set in the Settings tab.
-            </p>
-          </form>
-        </div>
-      </div>
+      <Panel kicker="Invite" title="Add an admin" subtitle="They sign in with their number and the shared admin PIN" neon className="xl:col-span-2">
+        <form onSubmit={submit} className="space-y-4">
+          <Field label="Name">
+            <input required className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rohan" />
+          </Field>
+          <Field label="Mobile number" hint={phone && digits.length !== 10 ? 'Needs 10 digits' : null}>
+            <input required inputMode="numeric" className="input num" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98765 43210" />
+          </Field>
+          {error && <ErrorText>{error}</ErrorText>}
+          <button type="submit" disabled={saving || digits.length !== 10} className="btn-primary w-full">
+            {saving && <Spinner />} Add admin
+          </button>
+        </form>
+      </Panel>
     </div>
   );
 }

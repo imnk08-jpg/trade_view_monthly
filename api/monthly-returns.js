@@ -12,8 +12,8 @@ export default async function handler(req, res) {
 
   if (req.method === 'POST') {
     if (!(await requireAdmin(req, res))) return;
-    const { adminPhone, month, pct } = req.body || {};
-    if (!adminPhone || !/^\d{4}-\d{2}$/.test(month || '') || pct === undefined || pct === null || isNaN(Number(pct))) {
+    const { adminPhone, month, pct, actual } = req.body || {};
+    if (!adminPhone || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '') || pct === undefined || pct === null || isNaN(Number(pct))) {
       res.status(400).json({ error: 'adminPhone, month (YYYY-MM), and a numeric pct are required' });
       return;
     }
@@ -27,13 +27,16 @@ export default async function handler(req, res) {
     const monthlyReturns = await readCollection('monthlyReturns');
     const idx = monthlyReturns.findIndex((r) => r.adminPhone === adminPhone && r.month === month);
     if (idx === -1) {
-      const entry = { id: newId('mret'), adminPhone, month, pct: Number(pct) };
+      // actual: everyone in this admin's group gets the raw % this month
+      // (tiering skipped). See shared/returns.js.
+      const entry = { id: newId('mret'), adminPhone, month, pct: Number(pct), actual: !!actual };
       monthlyReturns.push(entry);
       await writeCollection('monthlyReturns', monthlyReturns);
       res.status(201).json(entry);
       return;
     }
     monthlyReturns[idx].pct = Number(pct);
+    monthlyReturns[idx].actual = !!actual;
     await writeCollection('monthlyReturns', monthlyReturns);
     res.status(200).json(monthlyReturns[idx]);
     return;

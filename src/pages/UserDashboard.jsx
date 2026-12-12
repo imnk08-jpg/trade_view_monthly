@@ -2,23 +2,50 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api.js';
 import { getUserPhone, clearUserPhone } from '../lib/session.js';
-import InvestmentChart from '../components/InvestmentChart.jsx';
-import ComparisonBarChart from '../components/ComparisonBarChart.jsx';
+import { BrandMark } from '../components/Brand.jsx';
 import {
-  buildAdminMonthly,
-  buildUserMonthlySeries,
-  calculateUserXirr,
-  investedMonths,
-} from '../../shared/returns.js';
+  GrowthChart,
+  GROWTH_LINES,
+  MonthlyProfitChart,
+  Sparkline,
+  CompositionDonut,
+  RadialGauge,
+  ReturnsHeatmap,
+  BenchmarkBars,
+} from '../components/investorCharts.jsx';
+import {
+  Panel,
+  Stat,
+  Pill,
+  TrendPill,
+  Segmented,
+  AnimatedNumber,
+  Avatar,
+  Icon,
+  LiveDot,
+  Skeleton,
+  EmptyState,
+  toneText,
+} from '../components/ui.jsx';
+import { C } from '../components/chartTheme.js';
+import { inr, pct, monthLabel, dateLabel, todayLocal } from '../lib/format.js';
+import { buildAdminMonthly, buildActualMonths, buildUserMonthlySeries, calculateUserXirr, investedMonths } from '../../shared/returns.js';
 
-const fmt = (n) => `₹${Math.round(n || 0).toLocaleString('en-IN')}`;
-const pct = (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
-const today = () => new Date().toISOString().slice(0, 10);
+const RANGES = [
+  { value: 6, label: '6M' },
+  { value: 12, label: '1Y' },
+  { value: 0, label: 'All' },
+];
 
 export default function UserDashboard() {
   const navigate = useNavigate();
   const [state, setState] = useState({ loading: true, error: '' });
   const [data, setData] = useState(null);
+  // Benchmark rates start at the admin defaults; the investor can tweak them
+  // locally to compare (view-only, never saved).
+  const [rates, setRates] = useState({ fd: 0, mf: 0 });
+  const [range, setRange] = useState(0);
+  const [compare, setCompare] = useState({ fd: false, mf: false });
 
   useEffect(() => {
     const phone = getUserPhone();
@@ -30,8 +57,13 @@ export default function UserDashboard() {
     (async () => {
       try {
         const user = await api.getUserByPhone(phone);
-        const [monthlyReturns, overrides] = await Promise.all([api.listMonthlyReturns(), api.listOverrides()]);
-        setData({ user, monthlyReturns, overrides });
+        const [monthlyReturns, overrides, settings] = await Promise.all([
+          api.listMonthlyReturns(),
+          api.listOverrides(),
+          api.getSettings().catch(() => null),
+        ]);
+        setData({ user, monthlyReturns, overrides, hasRates: !!settings });
+        if (settings) setRates({ fd: Number(settings.fdRate) || 0, mf: Number(settings.mfRate) || 0 });
         setState({ loading: false, error: '' });
       } catch (err) {
         setState({ loading: false, error: err.message });
@@ -50,18 +82,20 @@ export default function UserDashboard() {
       data.user.payouts,
       adminMonthly,
       data.overrides,
-      0,
-      0
+      rates.fd,
+      rates.mf,
+      undefined,
+      { userActual: !!data.user.actualReturn, actualMonths: buildActualMonths(data.monthlyReturns).get(data.user.adminPhone) }
     );
-  }, [data, adminMonthly]);
+  }, [data, adminMonthly, rates]);
 
   function logout() {
     clearUserPhone();
     navigate('/');
   }
 
-  if (state.loading) return <Centered>Loading your dashboard...</Centered>;
-  if (state.error) return <Centered>{state.error}</Centered>;
+  if (state.loading) return <LoadingSkeleton />;
+  if (state.error) return <ErrorScreen message={state.error} onBack={logout} />;
 
   const { user } = data;
   const latest = series[series.length - 1];
@@ -70,143 +104,451 @@ export default function UserDashboard() {
   const gain = latest?.cumulativePnl || 0;
   const gainPct = invested > 0 ? (gain / invested) * 100 : 0;
   const lifetimeProfit = latest?.lifetimeProfit || 0;
-  const xirr = calculateUserXirr(contributions, user.payouts, currentValue, today());
-  const months = investedMonths(contributions, today());
-  const fundEvents = (user.contributions || []).map((c, i) => ({
-    key: `fund-${i}-${c.date}`,
-    date: c.date,
-    type: 'fund addition',
-    amount: c.amount,
-  }));
-  const payoutEvents = (user.payouts || []).map((p) => ({ key: p.id, date: p.date, type: p.type, amount: p.amount }));
-  const activityHistory = [...fundEvents, ...payoutEvents].sort((a, b) => new Date(b.date) - new Date(a.date));
+  const xirr = calculateUserXirr(contributions, user.payouts, currentValue, todayLocal());
+  const months = investedMonths(contributions, todayLocal());
   // Only the profit portion of each payout counts as "paid out" -- any part
   // that had to come from principal because profit ran out is excluded.
   const totalPaidOut = payoutBreakdown.reduce((s, p) => s + p.profitPortion, 0);
 
+  const fundEvents = (user.contributions || []).map((c, i) => ({ key: `fund-${i}-${c.date}`, date: c.date, type: 'fund addition', amount: c.amount }));
+  const payoutEvents = (user.payouts || []).map((p) => ({ key: p.id, date: p.date, type: p.type, amount: p.amount }));
+  const activityHistory = [...fundEvents, ...payoutEvents].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  // ---- insights ----
+  // A month counts once its return is recorded (or a fixed amount is set);
+  // the month in progress would otherwise read as a flat 0% month.
+  const adminMonths = adminMonthly.get(user.adminPhone);
+  const isRecorded = (m) =>
+    !!adminMonths?.has(m) || data.overrides.some((o) => o.userId === user.id && o.month === m && o.amount != null);
+  const pending = new Set(series.filter((s) => !isRecorded(s.month)).map((s) => s.month));
+  const recorded = series.filter((s) => !pending.has(s.month));
+  const lastRecorded = recorded[recorded.length - 1];
+  const profitable = recorded.filter((s) => s.monthPnl > 0).length;
+  const best = recorded.reduce((b, s) => (!b || s.monthPct > b.monthPct ? s : b), null);
+  const worst = recorded.reduce((w, s) => (!w || s.monthPct < w.monthPct ? s : w), null);
+  const avgPct = recorded.length ? recorded.reduce((s, x) => s + x.monthPct, 0) / recorded.length : 0;
+  const sumKey = (k) => series.reduce((s, x) => s + (x[k] || 0), 0);
+  const earned = { you: sumKey('monthPnl'), fd: sumKey('monthFdPnl'), mf: sumKey('monthMfPnl') };
+  const visibleSeries = range ? series.slice(-range) : series;
+  const firstName = user.name.split(' ')[0];
+
   return (
-    <div className="min-h-screen bg-black bg-[radial-gradient(ellipse_at_top,_rgba(168,85,247,0.15),_transparent_60%)] px-4 py-8">
-      <div className="max-w-5xl mx-auto">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold text-white">
-              Hi, <span className="bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 bg-clip-text text-transparent">{user.name}</span>
-            </h1>
-            <p className="text-sm text-zinc-500">Your portfolio performance</p>
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-void/70 backdrop-blur-xl">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <BrandMark compact />
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:block text-right leading-tight">
+              <p className="text-sm font-medium text-white">{user.name}</p>
+              <p className="text-[11px] font-mono text-zinc-500">+91 {user.phone}</p>
+            </div>
+            <Avatar name={user.name} />
+            <button onClick={logout} title="Log out" aria-label="Log out" className="btn-ghost !p-2.5">
+              <Icon name="logout" />
+            </button>
           </div>
-          <button onClick={logout} className="text-sm text-zinc-400 hover:text-white transition-colors">
-            Log out
-          </button>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-3 animate-rise">
+          <div>
+            <p className="hud">{greeting()}</p>
+            <h1 className="mt-1 font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
+              Welcome back, <span className="text-neon">{firstName}</span>
+            </h1>
+          </div>
+          {lastRecorded && (
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/[0.04] px-3 py-1.5 text-xs text-zinc-400 ring-1 ring-inset ring-white/10">
+              <LiveDot /> Latest return: {monthLabel(lastRecorded.month, true)}
+            </span>
+          )}
         </div>
 
         {series.length === 0 ? (
-          <p className="mt-6 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
-            No performance data yet. Check back once daily values start coming in.
-          </p>
+          <Panel>
+            <EmptyState icon="⏳" title="Your first results are on the way">
+              Performance shows up here once the first monthly return is recorded. Check back soon.
+            </EmptyState>
+          </Panel>
         ) : (
           <>
-            <div className="mt-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3">
-              <StatCard label="Total Invested" value={fmt(invested)} />
-              <StatCard label="Current Value" value={fmt(currentValue)} accent />
-              <StatCard label="Gain / Loss" value={`${fmt(gain)} (${pct(gainPct)})`} positive={gain >= 0} />
-              <StatCard label="Lifetime Profit" value={fmt(lifetimeProfit)} positive={lifetimeProfit >= 0} />
-              <StatCard label="XIRR" value={xirr != null ? pct(xirr) : 'N/A'} positive={xirr != null ? xirr >= 0 : undefined} />
-              <StatCard label="Invested Period" value={`${months} month${months === 1 ? '' : 's'}`} small />
-              <StatCard label="Total Payout" value={fmt(totalPaidOut)} />
-            </div>
-
-            <div className="mt-6 bg-zinc-900/60 rounded-2xl border border-white/10 p-4">
-              <h2 className="text-sm font-medium text-zinc-200 mb-2">Cumulative Value</h2>
-              <InvestmentChart series={series} />
-            </div>
-
-            <div className="mt-6 bg-zinc-900/60 rounded-2xl border border-white/10 p-4">
-              <h2 className="text-sm font-medium text-zinc-200 mb-2">Monthly Profit</h2>
-              <ComparisonBarChart series={series} />
-            </div>
-
-            <div className="mt-6 bg-zinc-900/60 rounded-2xl border border-white/10 p-4">
-              <h2 className="text-sm font-medium text-zinc-200 mb-3">Monthly History</h2>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="text-left text-zinc-500 border-b border-white/10">
-                    <th className="py-2">Month</th>
-                    <th className="py-2 text-right">% P&L</th>
-                    <th className="py-2 text-right">Actual P&L</th>
-                    <th className="py-2 text-right">Value</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...series].reverse().map((s) => (
-                    <tr key={s.month} className="border-b border-white/5 last:border-0">
-                      <td className="py-2 text-zinc-300">{s.month}</td>
-                      <td className={`py-2 text-right ${s.monthPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {pct(s.monthPct)}
-                      </td>
-                      <td className={`py-2 text-right ${s.monthPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {fmt(s.monthPnl)}
-                      </td>
-                      <td className="py-2 text-right text-zinc-300">{fmt(s.strategyValue)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {activityHistory.length > 0 && (
-              <div className="mt-6 bg-zinc-900/60 rounded-2xl border border-white/10 p-4">
-                <h2 className="text-sm font-medium text-zinc-200 mb-3">Payouts & Fund Additions</h2>
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-left text-zinc-500 border-b border-white/10">
-                      <th className="py-2">Date</th>
-                      <th className="py-2">Type</th>
-                      <th className="py-2 text-right">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activityHistory.map((e) => (
-                      <tr key={e.key} className="border-b border-white/5 last:border-0">
-                        <td className="py-2 text-zinc-300">{e.date}</td>
-                        <td className="py-2 capitalize text-zinc-300">{e.type}</td>
-                        <td className={`py-2 text-right ${e.type === 'payout' ? 'text-rose-400' : 'text-emerald-400'}`}>
-                          {e.type === 'payout' ? '-' : '+'}
-                          {fmt(e.amount)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {/* ---------- HERO ---------- */}
+            <section className="glass glass-neon overflow-hidden animate-rise">
+              <div aria-hidden className="absolute inset-0 overflow-hidden rounded-2xl">
+                <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-cyan-400/10 blur-3xl" />
+                <div className="absolute inset-x-0 h-24 bg-gradient-to-b from-transparent via-cyan-300/[0.04] to-transparent animate-scan" />
               </div>
+              <div className="relative grid lg:grid-cols-[1.3fr_1fr] gap-6 p-6 sm:p-8">
+                <div>
+                  <p className="hud text-cyan-300/80">Current portfolio value</p>
+                  <p className="mt-3 font-display text-5xl sm:text-6xl font-semibold tracking-tight text-white num [text-shadow:0_0_40px_rgba(34,211,238,0.35)]">
+                    <AnimatedNumber value={currentValue} format={inr} />
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <TrendPill value={gain} size="lg">
+                      {inr(gain, { sign: true })} · {pct(gainPct)}
+                    </TrendPill>
+                    <span className="text-sm text-zinc-400">on {inr(invested)} invested</span>
+                  </div>
+                </div>
+                <div className="relative min-h-[7rem] rounded-xl bg-white/[0.02] ring-1 ring-inset ring-white/[0.06] p-3">
+                  <p className="hud absolute left-3 top-3">Value trend</p>
+                  <div className="absolute inset-x-2 bottom-2 top-8">
+                    <Sparkline series={series} />
+                  </div>
+                </div>
+              </div>
+              <dl className="relative grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-6 gap-y-5 border-t border-white/[0.06] px-6 sm:px-8 py-5 bg-white/[0.015]">
+                <Stat label="Invested" value={inr(invested)} icon={<Icon name="wallet" className="w-3 h-3" />} />
+                <Stat label="Lifetime profit" value={inr(lifetimeProfit, { sign: true })} tone={lifetimeProfit} icon={<Icon name="chart" className="w-3 h-3" />} />
+                <Stat
+                  label="XIRR / year"
+                  value={xirr != null ? pct(xirr) : '—'}
+                  tone={xirr}
+                  hint="Your yearly return rate, accounting for when money went in and came out."
+                  icon={<Icon name="bolt" className="w-3 h-3" />}
+                />
+                <Stat label="Paid out to you" value={inr(totalPaidOut)} icon={<Icon name="out" className="w-3 h-3" />} />
+                <Stat label="Invested for" value={`${months} mo`} sub={`since ${dateLabel(firstDate(contributions))}`} icon={<Icon name="calendar" className="w-3 h-3" />} />
+              </dl>
+            </section>
+
+            {/* ---------- INSIGHT TILES ---------- */}
+            {recorded.length > 0 && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <Insight className="col-span-2 lg:col-span-1">
+                <RadialGauge value={profitable} max={recorded.length} color={C.up} size={76}>
+                  <span className="num text-sm font-semibold text-white">{Math.round((profitable / recorded.length) * 100)}%</span>
+                </RadialGauge>
+                <div>
+                  <p className="hud">Profitable months</p>
+                  <p className="mt-1 text-lg font-semibold text-white num">
+                    {profitable} <span className="text-zinc-500 text-sm">of {recorded.length}</span>
+                  </p>
+                </div>
+              </Insight>
+              <Insight>
+                <TileIcon name="trophy" tone="up" />
+                <div className="min-w-0">
+                  <p className="hud">Best month</p>
+                  <p className="mt-1 text-lg font-semibold num text-emerald-300">{pct(best.monthPct)}</p>
+                  <p className="text-xs text-zinc-500 truncate">{monthLabel(best.month)}</p>
+                </div>
+              </Insight>
+              <Insight>
+                <TileIcon name="alert" tone={worst.monthPct < 0 ? 'down' : 'flat'} />
+                <div className="min-w-0">
+                  <p className="hud">Toughest month</p>
+                  <p className={`mt-1 text-lg font-semibold num ${toneText(worst.monthPct)}`}>{pct(worst.monthPct)}</p>
+                  <p className="text-xs text-zinc-500 truncate">{monthLabel(worst.month)}</p>
+                </div>
+              </Insight>
+              <Insight className="col-span-2 lg:col-span-1">
+                <TileIcon name="percent" tone="info" />
+                <div className="min-w-0">
+                  <p className="hud">Average month</p>
+                  <p className={`mt-1 text-lg font-semibold num ${toneText(avgPct)}`}>{pct(avgPct)}</p>
+                  <p className="text-xs text-zinc-500 truncate">≈ {inr(earned.you / recorded.length, { sign: true })} per month</p>
+                </div>
+              </Insight>
+            </div>
             )}
+
+            {/* ---------- GROWTH ---------- */}
+            <Panel
+              kicker="Performance"
+              title="Portfolio growth"
+              subtitle="Your money over time, against what you put in"
+              actions={<Segmented options={RANGES} value={range} onChange={setRange} />}
+            >
+              <div className="flex flex-wrap items-center gap-2 mb-4">
+                <LegendChip color={GROWTH_LINES.value.color} label={GROWTH_LINES.value.label} />
+                <LegendChip color={GROWTH_LINES.invested.color} label="Invested" dashed />
+                {data.hasRates && (
+                  <>
+                    <span className="mx-1 h-4 w-px bg-white/10" />
+                    <span className="text-xs text-zinc-500">Compare:</span>
+                    {['fd', 'mf'].map((k) => (
+                      <button
+                        key={k}
+                        onClick={() => setCompare((c) => ({ ...c, [k]: !c[k] }))}
+                        aria-pressed={compare[k]}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition ${
+                          compare[k] ? 'bg-white/[0.08] text-white ring-white/20' : 'text-zinc-500 ring-white/10 hover:text-zinc-300'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full" style={{ background: GROWTH_LINES[k].color, opacity: compare[k] ? 1 : 0.4 }} />
+                        {k === 'fd' ? 'Fixed Deposit' : 'Mutual Fund'}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+              <GrowthChart series={visibleSeries} show={compare} />
+            </Panel>
+
+            {/* ---------- PROFIT + COMPOSITION ---------- */}
+            <div className="grid lg:grid-cols-5 gap-6">
+              <Panel kicker="Monthly" title="Profit each month" subtitle="Green months made money, red months lost" className="lg:col-span-3">
+                <MonthlyProfitChart series={visibleSeries} />
+              </Panel>
+              <Panel kicker="Breakdown" title="Where your money is" className="lg:col-span-2">
+                <CompositionDonut
+                  centerLabel="Total value"
+                  centerValue={inr(invested + Math.max(gain, 0) + totalPaidOut)}
+                  parts={[
+                    { label: 'Invested', value: invested, color: C.violet },
+                    { label: 'Profit in account', value: Math.max(gain, 0), color: C.cyan },
+                    { label: 'Paid out to you', value: totalPaidOut, color: C.amber },
+                  ]}
+                />
+                <ul className="mt-4 space-y-2 text-sm">
+                  <DonutRow color={C.violet} label="Invested" value={inr(invested)} />
+                  <DonutRow color={C.cyan} label="Profit in account" value={inr(Math.max(gain, 0))} />
+                  <DonutRow color={C.amber} label="Paid out to you" value={inr(totalPaidOut)} />
+                </ul>
+              </Panel>
+            </div>
+
+            {/* ---------- HEATMAP + BENCHMARK ---------- */}
+            <div className="grid lg:grid-cols-5 gap-6">
+              <Panel kicker="Calendar" title="Returns heatmap" subtitle="Every month at a glance. Hover a square for details" className="lg:col-span-3">
+                <ReturnsHeatmap series={series} pending={pending} />
+              </Panel>
+              {data.hasRates && (
+                <Panel kicker="Benchmark" title="You vs the alternatives" subtitle="Profit earned on the same money, same dates" className="lg:col-span-2">
+                  <BenchmarkBars
+                    items={[
+                      { label: 'Your portfolio', value: earned.you, color: C.cyan, highlight: true },
+                      { label: `Fixed Deposit @ ${rates.fd}%`, value: earned.fd, color: C.amber },
+                      { label: `Mutual Fund @ ${rates.mf}%`, value: earned.mf, color: C.violet },
+                    ]}
+                  />
+                  <BenchmarkVerdict you={earned.you} fd={earned.fd} />
+                  <div className="mt-5 pt-4 border-t border-white/[0.06] grid grid-cols-2 gap-3">
+                    <RateInput label="FD rate / yr" value={rates.fd} onChange={(v) => setRates((r) => ({ ...r, fd: v }))} />
+                    <RateInput label="MF rate / yr" value={rates.mf} onChange={(v) => setRates((r) => ({ ...r, mf: v }))} />
+                  </div>
+                </Panel>
+              )}
+            </div>
+
+            {/* ---------- HISTORY + ACTIVITY ---------- */}
+            <div className="grid lg:grid-cols-5 gap-6 items-start">
+              <Panel kicker="Ledger" title="Monthly history" subtitle="Return and value at the end of each month" flush className="lg:col-span-3">
+                <div className="overflow-x-auto">
+                  <table className="table-hud w-full text-sm">
+                    <thead>
+                      <tr>
+                        <th>Month</th>
+                        <th className="!text-right">Return</th>
+                        <th className="!text-right">Profit</th>
+                        <th className="!text-right hidden sm:table-cell">Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...series].reverse().map((s) => (
+                        <tr key={s.month}>
+                          <td className="whitespace-nowrap">
+                            <span className="text-zinc-100 font-medium">{monthLabel(s.month, true)}</span>
+                            <span className="sm:hidden block text-xs text-zinc-500 num">Value {inr(s.strategyValue)}</span>
+                          </td>
+                          <td className="text-right">
+                            {pending.has(s.month) ? (
+                              <Pill tone="info">Pending</Pill>
+                            ) : (
+                              <TrendPill value={round2(s.monthPct)}>{pct(s.monthPct)}</TrendPill>
+                            )}
+                          </td>
+                          <td className={`text-right num whitespace-nowrap ${toneText(round2(s.monthPnl))}`}>{inr(s.monthPnl, { sign: true })}</td>
+                          <td className="text-right num whitespace-nowrap text-zinc-200 hidden sm:table-cell">{inr(s.strategyValue)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Panel>
+
+              <Panel kicker="Timeline" title="Activity" subtitle="Money in and out of your account" className="lg:col-span-2">
+                {activityHistory.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-zinc-500">No activity yet.</p>
+                ) : (
+                  <ol className="relative max-h-[26rem] overflow-y-auto pr-1">
+                    <span aria-hidden className="absolute left-[1.05rem] top-3 bottom-3 w-px bg-gradient-to-b from-cyan-300/40 via-white/10 to-transparent" />
+                    {activityHistory.map((e) => (
+                      <ActivityRow key={e.key} event={e} />
+                    ))}
+                  </ol>
+                )}
+              </Panel>
+            </div>
           </>
         )}
+
+        <p className="pt-4 pb-8 text-center text-xs text-zinc-600">
+          Figures update monthly. Fixed Deposit and Mutual Fund lines are estimates for comparison only.
+        </p>
+      </main>
+    </div>
+  );
+}
+
+// ---------- pieces ----------
+
+function Insight({ children, className = '' }) {
+  return <div className={`glass animate-rise p-4 sm:p-5 flex items-center gap-4 ${className}`}>{children}</div>;
+}
+
+function TileIcon({ name, tone }) {
+  const tones = {
+    up: 'bg-emerald-400/10 text-emerald-300 ring-emerald-400/25',
+    down: 'bg-rose-400/10 text-rose-300 ring-rose-400/25',
+    info: 'bg-cyan-400/10 text-cyan-300 ring-cyan-400/25',
+    flat: 'bg-white/5 text-zinc-400 ring-white/10',
+  };
+  return (
+    <span className={`grid place-items-center shrink-0 w-12 h-12 rounded-2xl ring-1 ring-inset ${tones[tone]}`}>
+      <Icon name={name} className="w-5 h-5" />
+    </span>
+  );
+}
+
+function LegendChip({ color, label, dashed }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+      <span
+        className="inline-block w-4 h-0.5 rounded"
+        style={
+          dashed
+            ? { backgroundImage: `linear-gradient(to right, ${color} 50%, transparent 50%)`, backgroundSize: '6px 2px' }
+            : { background: color, boxShadow: `0 0 6px ${color}` }
+        }
+      />
+      {label}
+    </span>
+  );
+}
+
+function DonutRow({ color, label, value }) {
+  return (
+    <li className="flex items-center justify-between">
+      <span className="flex items-center gap-2 text-zinc-400">
+        <span className="w-2.5 h-2.5 rounded-sm" style={{ background: color, boxShadow: `0 0 8px ${color}` }} />
+        {label}
+      </span>
+      <span className="num text-zinc-100 font-medium">{value}</span>
+    </li>
+  );
+}
+
+function BenchmarkVerdict({ you, fd }) {
+  const diff = you - fd;
+  if (Math.abs(diff) < 1) return null;
+  return (
+    <p className={`mt-5 rounded-xl px-3.5 py-2.5 text-sm ring-1 ring-inset ${diff > 0 ? 'bg-emerald-400/[0.07] text-emerald-200 ring-emerald-400/20' : 'bg-amber-400/[0.07] text-amber-200 ring-amber-400/20'}`}>
+      {diff > 0 ? (
+        <>
+          You’ve earned <span className="num font-semibold">{inr(diff)}</span> more than a Fixed Deposit would have.
+        </>
+      ) : (
+        <>
+          A Fixed Deposit would have earned <span className="num font-semibold">{inr(-diff)}</span> more so far.
+        </>
+      )}
+    </p>
+  );
+}
+
+function RateInput({ label, value, onChange }) {
+  return (
+    <label className="block">
+      <span className="hud">{label}</span>
+      <div className="mt-1.5 flex items-center rounded-lg bg-white/[0.03] ring-1 ring-inset ring-white/10 focus-within:ring-cyan-400/40">
+        <input
+          type="number"
+          step="0.1"
+          min="0"
+          value={value}
+          onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
+          className="w-full bg-transparent px-2.5 py-1.5 text-sm num text-white focus:outline-none"
+        />
+        <span className="pr-2.5 text-xs text-zinc-500">%</span>
+      </div>
+    </label>
+  );
+}
+
+const ACTIVITY = {
+  'fund addition': { label: 'Funds added', sign: '+', cls: 'text-emerald-300', icon: 'bg-emerald-400/10 text-emerald-300 ring-emerald-400/30', glyph: 'plus' },
+  payout: { label: 'Payout to you', sign: '−', cls: 'text-amber-200', icon: 'bg-amber-400/10 text-amber-300 ring-amber-400/30', glyph: 'out' },
+  reinvest: { label: 'Profit reinvested', sign: '', cls: 'text-violet-300', icon: 'bg-violet-400/10 text-violet-300 ring-violet-400/30', glyph: 'loop' },
+};
+
+function ActivityRow({ event }) {
+  const meta = ACTIVITY[event.type] || { label: event.type, sign: '', cls: 'text-zinc-200', icon: 'bg-white/5 text-zinc-300 ring-white/10', glyph: 'plus' };
+  return (
+    <li className="relative flex items-center gap-3 py-2.5">
+      <span className={`relative z-10 grid place-items-center w-9 h-9 shrink-0 rounded-full ring-1 ring-inset bg-void ${meta.icon}`}>
+        <Icon name={meta.glyph} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-zinc-100">{meta.label}</p>
+        <p className="text-xs text-zinc-500 num">{dateLabel(event.date)}</p>
+      </div>
+      <p className={`text-sm font-semibold num ${meta.cls}`}>
+        {meta.sign}
+        {inr(event.amount)}
+      </p>
+    </li>
+  );
+}
+
+const round2 = (n) => Math.round((n || 0) * 100) / 100;
+
+function firstDate(contributions) {
+  return (contributions || []).reduce((min, c) => (!min || c.date < min ? c.date : min), null);
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+}
+
+function LoadingSkeleton() {
+  return (
+    <div className="min-h-screen">
+      <div className="h-16 border-b border-white/[0.06]" />
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div className="space-y-2">
+          <Skeleton className="h-3 w-28" />
+          <Skeleton className="h-9 w-72" />
+        </div>
+        <Skeleton className="h-72 !rounded-2xl" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-24 !rounded-2xl" />
+          ))}
+        </div>
+        <Skeleton className="h-96 !rounded-2xl" />
       </div>
     </div>
   );
 }
 
-function StatCard({ label, value, accent, positive, small }) {
+function ErrorScreen({ message, onBack }) {
   return (
-    <div className="bg-zinc-900/60 rounded-2xl border border-white/10 p-4">
-      <p className="text-xs text-zinc-500">{label}</p>
-      <p
-        className={`mt-1 font-semibold ${small ? 'text-sm' : 'text-lg'} ${
-          accent
-            ? 'bg-gradient-to-r from-fuchsia-400 via-purple-400 to-cyan-400 bg-clip-text text-transparent'
-            : positive === true
-              ? 'text-emerald-400'
-              : positive === false
-                ? 'text-rose-400'
-                : 'text-white'
-        }`}
-      >
-        {value}
-      </p>
+    <div className="min-h-screen grid place-items-center px-4">
+      <div className="glass glass-neon max-w-sm w-full p-8 text-center animate-rise">
+        <div className="mx-auto grid place-items-center w-12 h-12 rounded-2xl bg-rose-400/10 text-rose-300 ring-1 ring-inset ring-rose-400/25">
+          <Icon name="alert" className="w-5 h-5" />
+        </div>
+        <h1 className="mt-4 font-display text-lg font-semibold text-white">We couldn’t load your portfolio</h1>
+        <p className="mt-2 text-sm text-zinc-400">{message}</p>
+        <button onClick={onBack} className="btn-primary mt-6 w-full">
+          Try a different number
+        </button>
+      </div>
     </div>
   );
-}
-
-function Centered({ children }) {
-  return <div className="min-h-screen bg-black flex items-center justify-center text-zinc-400 text-sm">{children}</div>;
 }

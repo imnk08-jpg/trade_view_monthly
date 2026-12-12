@@ -1,92 +1,93 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../../lib/api.js';
-import { Field } from './UsersTab.jsx';
+import { getAdminSession, setAdminSession } from '../../lib/session.js';
+import { useAdminData } from './AdminData.jsx';
+import { Panel, Field, Spinner, useToast } from '../../components/ui.jsx';
+import { ErrorText } from './UsersTab.jsx';
 
 export default function SettingsTab() {
-  const [fdRate, setFdRate] = useState('');
-  const [mfRate, setMfRate] = useState('');
+  const { settings, reload } = useAdminData();
+  const toast = useToast();
+  const [fdRate, setFdRate] = useState(settings?.fdRate ?? '');
+  const [mfRate, setMfRate] = useState(settings?.mfRate ?? '');
+  const [savingRates, setSavingRates] = useState(false);
+
   const [newPin, setNewPin] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
 
-  useEffect(() => {
-    api
-      .getSettings()
-      .then((s) => {
-        setFdRate(s.fdRate);
-        setMfRate(s.mfRate);
-      })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, []);
-
-  async function submit(e) {
+  async function saveRates(e) {
     e.preventDefault();
-    setSaving(true);
-    setError('');
-    setSuccess('');
+    setSavingRates(true);
     try {
-      const payload = { fdRate: Number(fdRate), mfRate: Number(mfRate) };
-      if (newPin) payload.newPin = newPin;
-      await api.updateSettings(payload);
-      setNewPin('');
-      setSuccess('Settings saved.');
+      await api.updateSettings({ fdRate: Number(fdRate), mfRate: Number(mfRate) });
+      await reload();
+      toast('Benchmark rates saved');
     } catch (err) {
-      setError(err.message);
+      toast(err.message, 'error');
     } finally {
-      setSaving(false);
+      setSavingRates(false);
     }
   }
 
-  if (loading) return <p className="text-sm text-zinc-500">Loading...</p>;
+  async function savePin(e) {
+    e.preventDefault();
+    setPinError('');
+    if (!/^\d{4,8}$/.test(newPin)) return setPinError('PIN must be 4–8 digits.');
+    if (newPin !== confirmPin) return setPinError('The two PINs don’t match.');
+    setSavingPin(true);
+    try {
+      await api.updateSettings({ newPin });
+      // Every admin request sends the PIN, so keep this session working with
+      // the new one instead of failing on the next call.
+      const s = getAdminSession();
+      if (s) setAdminSession({ ...s, pin: newPin });
+      setNewPin('');
+      setConfirmPin('');
+      toast('Admin PIN changed. Share the new PIN with other admins.');
+    } catch (err) {
+      setPinError(err.message);
+    } finally {
+      setSavingPin(false);
+    }
+  }
 
   return (
-    <div className="max-w-sm bg-zinc-900/60 rounded-2xl border border-white/10 p-6">
-      <form onSubmit={submit} className="space-y-4">
-        <Field label="FD Rate (% per year)">
-          <input
-            required
-            type="number"
-            step="0.01"
-            min="0"
-            className="input"
-            value={fdRate}
-            onChange={(e) => setFdRate(e.target.value)}
-          />
-        </Field>
-        <Field label="Mutual Fund Rate (% per year)">
-          <input
-            required
-            type="number"
-            step="0.01"
-            min="0"
-            className="input"
-            value={mfRate}
-            onChange={(e) => setMfRate(e.target.value)}
-          />
-        </Field>
-        <Field label="Change Admin PIN (optional)">
-          <input
-            type="text"
-            inputMode="numeric"
-            placeholder="Leave blank to keep current PIN"
-            className="input"
-            value={newPin}
-            onChange={(e) => setNewPin(e.target.value)}
-          />
-        </Field>
-        {error && <p className="text-sm text-rose-400">{error}</p>}
-        {success && <p className="text-sm text-emerald-400">{success}</p>}
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full rounded-lg bg-gradient-to-r from-fuchsia-500 to-cyan-500 text-white text-sm font-medium py-2.5 hover:brightness-110 transition disabled:opacity-50"
-        >
-          {saving ? 'Saving...' : 'Save Settings'}
-        </button>
-      </form>
+    <div className="grid xl:grid-cols-2 gap-6 items-start">
+      <Panel kicker="Investor dashboard" title="Benchmark rates" subtitle="Used for the Fixed Deposit and Mutual Fund comparison investors see">
+        <form onSubmit={saveRates} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Fixed Deposit (% / year)">
+              <input required type="number" step="0.01" min="0" className="input num" value={fdRate} onChange={(e) => setFdRate(e.target.value)} />
+            </Field>
+            <Field label="Mutual Fund (% / year)">
+              <input required type="number" step="0.01" min="0" className="input num" value={mfRate} onChange={(e) => setMfRate(e.target.value)} />
+            </Field>
+          </div>
+          <p className="text-xs text-zinc-500">Investors can adjust these on their own screen to compare; their changes aren’t saved.</p>
+          <button type="submit" disabled={savingRates} className="btn-primary w-full">
+            {savingRates && <Spinner />} Save rates
+          </button>
+        </form>
+      </Panel>
+
+      <Panel kicker="Security" title="Admin PIN" subtitle="Shared by every admin. Changing it signs other admins out on their next action">
+        <form onSubmit={savePin} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="New PIN">
+              <input type="password" inputMode="numeric" autoComplete="new-password" className="input num tracking-[0.3em]" value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="New PIN" />
+            </Field>
+            <Field label="Confirm PIN">
+              <input type="password" inputMode="numeric" autoComplete="new-password" className="input num tracking-[0.3em]" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8))} />
+            </Field>
+          </div>
+          {pinError && <ErrorText>{pinError}</ErrorText>}
+          <button type="submit" disabled={savingPin || !newPin} className="btn-ghost w-full">
+            {savingPin && <Spinner />} Change PIN
+          </button>
+        </form>
+      </Panel>
     </div>
   );
 }

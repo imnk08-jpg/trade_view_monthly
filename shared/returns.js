@@ -16,8 +16,11 @@
 //   The 3%/-3% cutoffs are cliffs by explicit design, not marginal bands
 //   (e.g. a 9% month nets the user exactly 4.5%, not 3 + (9-3)/2).
 //
-//   Admin can mark a specific (userId, month) as an override, in which case
-//   that user gets the raw % for that month, tiering skipped.
+//   Tiering is skipped (the user gets the raw %) at any of three levels:
+//     - a (userId, month) override        -- one user, one month
+//     - user.actualReturn = true          -- one user, every month
+//     - monthlyReturn.actual = true       -- every user of that admin, one month
+//   A fixed-amount override for (userId, month) still beats all three.
 //
 // ADMIN PROFIT: the spread between what the raw % would have generated on
 // a user's money and what that user actually received is the admin's own
@@ -91,7 +94,24 @@ export function effectiveReturnPct(rawPct, overridden) {
   return overridden ? rawPct : tieredReturnPct(rawPct);
 }
 
-// monthlyReturns: [{ id, adminPhone, month, pct }]
+// Months an admin flagged "everyone gets the actual %" (monthlyReturn.actual).
+// Map<adminPhone, Set<month>>
+export function buildActualMonths(monthlyReturns) {
+  const byAdmin = new Map();
+  for (const r of monthlyReturns || []) {
+    if (!r.actual) continue;
+    if (!byAdmin.has(r.adminPhone)) byAdmin.set(r.adminPhone, new Set());
+    byAdmin.get(r.adminPhone).add(r.month);
+  }
+  return byAdmin;
+}
+
+// What a user gets for a month's raw %, after every tiering exemption.
+export function userReturnPct(rawPct, { monthActual = false, userActual = false, overridden = false } = {}) {
+  return effectiveReturnPct(rawPct, overridden || monthActual || userActual);
+}
+
+// monthlyReturns: [{ id, adminPhone, month, pct, actual? }]
 // Map<adminPhone, Map<month, pct>>
 export function buildAdminMonthly(monthlyReturns) {
   const byAdmin = new Map();
@@ -133,9 +153,13 @@ export function buildStrategyMonthly(feed) {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Built as a plain string: `new Date(y, m, 0).toISOString()` converts local
+// midnight to UTC, which in IST (UTC+5:30) lands on the previous day and made
+// every month end one day early in the browser.
 function endOfMonth(month) {
   const [y, m] = month.split('-').map(Number);
-  return new Date(y, m, 0).toISOString().slice(0, 10);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(lastDay).padStart(2, '0')}`;
 }
 
 // Inclusive list of 'YYYY-MM' strings from startMonth through endMonth.
@@ -157,8 +181,10 @@ function monthRange(startMonth, endMonth) {
   return months;
 }
 
+// Dates here are parsed from 'YYYY-MM-DD' (UTC midnight), so read them back
+// in UTC too -- otherwise the weekday shifts in timezones west of UTC.
 function isTradingDay(date) {
-  const day = date.getDay();
+  const day = date.getUTCDay();
   return day !== 0 && day !== 6; // exclude Sat/Sun; no holiday calendar
 }
 
@@ -169,7 +195,7 @@ function tradingDaysBetween(fromDateStr, toDateStr) {
   const end = new Date(toDateStr);
   while (d <= end) {
     if (isTradingDay(d)) count++;
-    d.setDate(d.getDate() + 1);
+    d.setUTCDate(d.getUTCDate() + 1);
   }
   return count;
 }
@@ -216,7 +242,10 @@ function baseFundAsOf(contributions, onOrBeforeDate) {
 // profit ever earned, unaffected by what happened to it afterward.
 // `grossPnl` is what the raw % alone would have produced; `adminProfitThisMonth`
 // / `cumulativeAdminProfit` are the admin's own cut (see ADMIN PROFIT above).
-export function buildUserMonthlySeries(userId, adminPhone, contributions, payouts, adminMonthly, overrides, fdRate, mfRate, asOfMonth) {
+// `options`: { userActual: bool (user.actualReturn), actualMonths: Set<month>
+// (from buildActualMonths for this user's admin) } -- both skip tiering.
+export function buildUserMonthlySeries(userId, adminPhone, contributions, payouts, adminMonthly, overrides, fdRate, mfRate, asOfMonth, options = {}) {
+  const { userActual = false, actualMonths = null } = options;
   const adminMonths = adminPhone ? adminMonthly.get(adminPhone) : null;
   if (!adminMonths || !contributions || contributions.length === 0) {
     return { series: [], contributions: contributions || [], payoutBreakdown: [] };
@@ -281,7 +310,8 @@ export function buildUserMonthlySeries(userId, adminPhone, contributions, payout
     const rawPct = adminMonths.get(month);
     const override = getOverride(overrides, userId, month);
     const hasAbsoluteOverride = !!override && override.amount !== null && override.amount !== undefined;
-    const overridden = !!override && !hasAbsoluteOverride;
+    const overridden =
+      !hasAbsoluteOverride && (!!override || userActual || !!(actualMonths && actualMonths.has(month)));
     const effectivePct = rawPct === undefined ? 0 : effectiveReturnPct(rawPct, overridden);
 
     const proratedBase = effectiveContributions

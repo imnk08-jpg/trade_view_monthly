@@ -64,7 +64,7 @@ export default async function handler(req, res) {
 
   if (req.method === 'PUT') {
     if (!(await requireAdmin(req, res))) return;
-    const { id, name, adminPhone, addContribution, addPayout, removePayout } = req.body || {};
+    const { id, name, adminPhone, actualReturn, addContribution, removeContribution, addPayout, removePayout } = req.body || {};
     if (!id) {
       res.status(400).json({ error: 'id is required' });
       return;
@@ -78,7 +78,16 @@ export default async function handler(req, res) {
 
     const user = users[idx];
     if (!user.payouts) user.payouts = [];
-    if (name !== undefined) user.name = name;
+    if (name !== undefined) {
+      if (!String(name).trim()) {
+        res.status(400).json({ error: 'name cannot be empty' });
+        return;
+      }
+      user.name = String(name).trim();
+    }
+
+    // Always give this user the raw monthly % (skip tiering). See shared/returns.js.
+    if (actualReturn !== undefined) user.actualReturn = !!actualReturn;
 
     if (adminPhone !== undefined) {
       const admins = await readCollection('admins');
@@ -95,6 +104,23 @@ export default async function handler(req, res) {
         return;
       }
       user.contributions.push({ date: addContribution.date, amount: Number(addContribution.amount) });
+    }
+
+    // Undo a fund addition entered by mistake. Identified by its position in
+    // the stored array plus date/amount, so a stale screen can't remove the
+    // wrong entry. The last remaining contribution can't be removed.
+    if (removeContribution) {
+      const { index, date, amount } = removeContribution;
+      const target = user.contributions[index];
+      if (!target || target.date !== date || Number(target.amount) !== Number(amount)) {
+        res.status(409).json({ error: 'That fund entry has changed. Refresh and try again.' });
+        return;
+      }
+      if (user.contributions.length <= 1) {
+        res.status(400).json({ error: "Can't remove the only fund entry. Remove the investor instead." });
+        return;
+      }
+      user.contributions.splice(index, 1);
     }
 
     if (addPayout) {
@@ -127,8 +153,12 @@ export default async function handler(req, res) {
       res.status(400).json({ error: 'id is required' });
       return;
     }
-    const users = await readCollection('users');
+    const [users, overrides] = await Promise.all([readCollection('users'), readCollection('overrides')]);
     await writeCollection('users', users.filter((u) => u.id !== id));
+    // Drop the investor's month exceptions too, so none are left orphaned.
+    if (overrides.some((o) => o.userId === id)) {
+      await writeCollection('overrides', overrides.filter((o) => o.userId !== id));
+    }
     res.status(200).json({ ok: true });
     return;
   }

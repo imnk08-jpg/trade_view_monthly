@@ -16,3 +16,6 @@ dist
 # Local machine-specific Claude Code settings, not project config.
 .claude/settings.local.json
 .claude/launch.json
+
+# Throwaway copy of live data for `npm run dev:test` (real customer data).
+/.testdata/

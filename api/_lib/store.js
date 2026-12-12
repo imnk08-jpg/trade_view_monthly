@@ -10,7 +10,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '..', '..', 'data');
+// DATA_DIR can point the local backend somewhere else (e.g. the throwaway
+// copy used by `npm run dev:test`).
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, '..', '..', 'data');
 
 const COLLECTIONS = ['users', 'overrides', 'admins', 'settings', 'monthlyReturns'];
 const JSONBIN_API_KEY = "$2a$10$9VvuvF8bMNFiry/b5nh8duUn6N6f4NaABPpb4CZmFhjQJzDh8Q7c.";
@@ -22,7 +26,10 @@ const HARDCODED_JSONBIN_BINS = {
   monthlyReturns: '6a535799da38895dfe520ab8',
 };
 
-const STORAGE = "jsonbin";
+// jsonbin is the real store. DATA_STORE=local switches to JSON files in
+// DATA_DIR -- used by `npm run dev:test` so testing never touches live data.
+// (A separate variable from STORAGE on purpose: nothing deployed sets it.)
+const STORAGE = process.env.DATA_STORE === 'local' ? 'local' : 'jsonbin';
 
 function assertKnownCollection(name) {
   if (!COLLECTIONS.includes(name)) {

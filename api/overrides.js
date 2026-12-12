@@ -17,7 +17,7 @@ export default async function handler(req, res) {
   if (req.method === 'POST') {
     if (!(await requireAdmin(req, res))) return;
     const { userId, month, amount } = req.body || {};
-    if (!userId || !/^\d{4}-\d{2}$/.test(month || '')) {
+    if (!userId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) {
       res.status(400).json({ error: 'userId and month (YYYY-MM) are required' });
       return;
     }
