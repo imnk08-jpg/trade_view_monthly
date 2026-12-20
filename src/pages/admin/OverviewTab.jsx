@@ -3,7 +3,7 @@ import { useAdminData, aggregateSeries } from './AdminData.jsx';
 import { Panel, Stat, Icon, Avatar, TrendPill, AnimatedNumber, EmptyState } from '../../components/ui.jsx';
 import { AumChart, RawVsTieredChart, MiniSpark } from '../../components/AdminProfitCharts.jsx';
 import { inr, pct, monthLabel, thisMonthLocal } from '../../lib/format.js';
-import { tieredReturnPct } from '../../../shared/returns.js';
+import { groupReturnPct } from '../../../shared/returns.js';
 
 function prevMonth(month) {
   const [y, m] = month.split('-').map(Number);
@@ -34,7 +34,7 @@ export default function OverviewTab({ session, onNavigate }) {
     .filter((r) => r.adminPhone === chartAdmin)
     .sort((a, b) => a.month.localeCompare(b.month))
     .slice(-12)
-    .map((r) => ({ month: r.month, raw: r.pct, tiered: r.actual ? r.pct : tieredReturnPct(r.pct) }));
+    .map((r) => ({ month: r.month, raw: r.pct, tiered: groupReturnPct(r) }));
 
   // ---- things that need the admin's attention ----
   const alerts = useMemo(() => {

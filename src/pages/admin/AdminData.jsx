@@ -3,7 +3,7 @@
 // per-investor numbers are computed once.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
-import { buildAdminMonthly, buildActualMonths, buildUserMonthlySeries } from '../../../shared/returns.js';
+import { buildAdminMonthly, buildActualMonths, buildInvestorPcts, buildUserMonthlySeries } from '../../../shared/returns.js';
 
 const Ctx = createContext(null);
 
@@ -59,6 +59,7 @@ export function AdminDataProvider({ children }) {
 
   const adminMonthly = useMemo(() => buildAdminMonthly(state.monthlyReturns), [state.monthlyReturns]);
   const actualMonths = useMemo(() => buildActualMonths(state.monthlyReturns), [state.monthlyReturns]);
+  const investorPcts = useMemo(() => buildInvestorPcts(state.monthlyReturns), [state.monthlyReturns]);
 
   // id -> computed figures for each investor
   const stats = useMemo(() => {
@@ -74,7 +75,7 @@ export function AdminDataProvider({ children }) {
         0,
         0,
         undefined,
-        { userActual: !!u.actualReturn, actualMonths: actualMonths.get(u.adminPhone) }
+        { userActual: !!u.actualReturn, actualMonths: actualMonths.get(u.adminPhone), investorPcts: investorPcts.get(u.adminPhone) }
       );
       const latest = series[series.length - 1];
       // Latest month that actually has a return recorded (the current month
@@ -97,7 +98,7 @@ export function AdminDataProvider({ children }) {
       });
     }
     return map;
-  }, [state.users, state.overrides, adminMonthly, actualMonths]);
+  }, [state.users, state.overrides, adminMonthly, actualMonths, investorPcts]);
 
   const adminName = useCallback(
     (phone) => state.admins.find((a) => a.phone === phone)?.name || phone || '—',

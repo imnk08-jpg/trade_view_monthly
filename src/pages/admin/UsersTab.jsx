@@ -21,7 +21,7 @@ import {
 import { MiniSpark } from '../../components/AdminProfitCharts.jsx';
 import { GrowthChart } from '../../components/investorCharts.jsx';
 import { inr, pct, monthLabel, dateLabel, todayLocal } from '../../lib/format.js';
-import { getOverride, tieredReturnPct, monthKey } from '../../../shared/returns.js';
+import { getOverride, groupReturnPct, monthKey } from '../../../shared/returns.js';
 
 const SORTS = {
   value: { label: 'Value', get: (u, s) => s.value },
@@ -550,7 +550,7 @@ function ExceptionsSection({ user, monthlyReturns, overrides, busy, run }) {
       <div className="grid sm:grid-cols-2 gap-3 mb-4 text-xs text-zinc-400">
         <div className="rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.06] p-3">
           <p className="font-medium text-zinc-200 mb-1">Actual % for one month</p>
-          Give this investor the full raw return for that month only, instead of the tiered amount.
+          Give this investor the full raw return for that month only, instead of what the rest of the group gets.
         </div>
         <div className="rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.06] p-3">
           <p className="font-medium text-zinc-200 mb-1">Fixed ₹ amount</p>
@@ -575,7 +575,7 @@ function ExceptionsSection({ user, monthlyReturns, overrides, busy, run }) {
               const actual = !!o && !hasAbs;
               // Already actual via the investor-wide rule or the month-wide flag
               const inherited = !hasAbs && (userActual || !!r.actual);
-              const gets = hasAbs ? null : actual || inherited ? r.pct : tieredReturnPct(r.pct);
+              const gets = hasAbs ? null : actual || inherited ? r.pct : groupReturnPct(r);
               const draft = drafts[r.month] ?? (hasAbs ? String(o.amount) : '');
               return (
                 <tr key={r.month}>
@@ -598,7 +598,7 @@ function ExceptionsSection({ user, monthlyReturns, overrides, busy, run }) {
                       onChange={() =>
                         run(
                           () => (actual ? api.removeOverride(find(r.month).id) : api.addOverride({ userId: user.id, month: r.month })),
-                          actual ? 'Back to tiered return' : 'Full raw return applied'
+                          actual ? 'Back to the group return' : 'Full raw return applied'
                         )
                       }
                     />
@@ -706,7 +706,7 @@ function ReturnRuleCard({ user, busy, run, onDetails }) {
         <p className="mt-0.5 text-xs text-zinc-400">
           {actual
             ? `${user.name} gets the full actual % you enter every month. Tiering is off, so you earn no spread on this investor.`
-            : `${user.name} gets the tiered return (above 3% halved, small losses absorbed). Switch to give them the full actual % every month.`}
+            : `${user.name} gets the tiered return (above 3% halved, small losses absorbed), or the % you set for a month. Switch to give them the full actual % every month.`}
         </p>
         {onDetails && (
           <button onClick={onDetails} className="mt-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200">

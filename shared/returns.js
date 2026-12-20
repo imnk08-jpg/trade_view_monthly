@@ -22,6 +22,11 @@
 //     - monthlyReturn.actual = true       -- every user of that admin, one month
 //   A fixed-amount override for (userId, month) still beats all three.
 //
+//   An admin can also enter the exact % investors get for a month
+//   (monthlyReturn.investorPct, e.g. raw 8%, investors get 5%). It replaces
+//   the tier rule for that group and month; null/absent means "use the tier
+//   rule". The three exemptions above and fixed amounts still win over it.
+//
 // ADMIN PROFIT: the spread between what the raw % would have generated on
 // a user's money and what that user actually received is the admin's own
 // profit for managing that user, e.g. raw 10% where the user gets 5%
@@ -111,7 +116,27 @@ export function userReturnPct(rawPct, { monthActual = false, userActual = false,
   return effectiveReturnPct(rawPct, overridden || monthActual || userActual);
 }
 
-// monthlyReturns: [{ id, adminPhone, month, pct, actual? }]
+const hasInvestorPct = (r) => r.investorPct !== null && r.investorPct !== undefined;
+
+// Months where an admin entered the exact % investors get.
+// Map<adminPhone, Map<month, pct>>
+export function buildInvestorPcts(monthlyReturns) {
+  const byAdmin = new Map();
+  for (const r of monthlyReturns || []) {
+    if (!hasInvestorPct(r)) continue;
+    if (!byAdmin.has(r.adminPhone)) byAdmin.set(r.adminPhone, new Map());
+    byAdmin.get(r.adminPhone).set(r.month, r.investorPct);
+  }
+  return byAdmin;
+}
+
+// What a group gets for one recorded month, before per-investor exceptions.
+export function groupReturnPct(r) {
+  if (r.actual) return r.pct;
+  return hasInvestorPct(r) ? r.investorPct : tieredReturnPct(r.pct);
+}
+
+// monthlyReturns: [{ id, adminPhone, month, pct, actual?, investorPct? }]
 // Map<adminPhone, Map<month, pct>>
 export function buildAdminMonthly(monthlyReturns) {
   const byAdmin = new Map();
@@ -243,9 +268,10 @@ function baseFundAsOf(contributions, onOrBeforeDate) {
 // `grossPnl` is what the raw % alone would have produced; `adminProfitThisMonth`
 // / `cumulativeAdminProfit` are the admin's own cut (see ADMIN PROFIT above).
 // `options`: { userActual: bool (user.actualReturn), actualMonths: Set<month>
-// (from buildActualMonths for this user's admin) } -- both skip tiering.
+// (from buildActualMonths for this user's admin) -- both skip tiering;
+// investorPcts: Map<month, pct> (from buildInvestorPcts) -- replaces it }.
 export function buildUserMonthlySeries(userId, adminPhone, contributions, payouts, adminMonthly, overrides, fdRate, mfRate, asOfMonth, options = {}) {
-  const { userActual = false, actualMonths = null } = options;
+  const { userActual = false, actualMonths = null, investorPcts = null } = options;
   const adminMonths = adminPhone ? adminMonthly.get(adminPhone) : null;
   if (!adminMonths || !contributions || contributions.length === 0) {
     return { series: [], contributions: contributions || [], payoutBreakdown: [] };
@@ -312,7 +338,8 @@ export function buildUserMonthlySeries(userId, adminPhone, contributions, payout
     const hasAbsoluteOverride = !!override && override.amount !== null && override.amount !== undefined;
     const overridden =
       !hasAbsoluteOverride && (!!override || userActual || !!(actualMonths && actualMonths.has(month)));
-    const effectivePct = rawPct === undefined ? 0 : effectiveReturnPct(rawPct, overridden);
+    const effectivePct =
+      rawPct === undefined ? 0 : !overridden && investorPcts?.has(month) ? investorPcts.get(month) : effectiveReturnPct(rawPct, overridden);
 
     const proratedBase = effectiveContributions
       .filter((c) => c.date <= monthEnd)

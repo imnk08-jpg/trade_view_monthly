@@ -4,7 +4,7 @@ import { useAdminData } from './AdminData.jsx';
 import { Panel, Field, ConfirmDialog, Icon, Pill, TrendPill, Spinner, EmptyState, useToast } from '../../components/ui.jsx';
 import { RawVsTieredChart } from '../../components/AdminProfitCharts.jsx';
 import { pct, monthLabel, thisMonthLocal } from '../../lib/format.js';
-import { tieredReturnPct } from '../../../shared/returns.js';
+import { groupReturnPct, tieredReturnPct } from '../../../shared/returns.js';
 
 const TIERS = [
   { when: 'Above +3%', rule: 'Investors get half', ex: '+8% → +4%' },
@@ -19,8 +19,8 @@ function prevMonth(month) {
 }
 
 // Each admin records ONE overall % per month for their whole group. The
-// tiering rule above is applied automatically unless a per-investor
-// exception is set (Investors → Exceptions).
+// tiering rule above is applied automatically unless they enter the exact %
+// investors get, or a per-investor exception is set (Investors → Exceptions).
 export default function ReturnsTab({ session }) {
   const { admins, users, monthlyReturns, reload } = useAdminData();
   const toast = useToast();
@@ -30,6 +30,8 @@ export default function ReturnsTab({ session }) {
   // Default to last month if it's still missing, otherwise this month.
   const [month, setMonth] = useState(() => (has(prevMonth(thisMonthLocal())) ? thisMonthLocal() : prevMonth(thisMonthLocal())));
   const [pctValue, setPctValue] = useState('');
+  // The exact % investors get this month; blank = the tier rule decides.
+  const [investorPct, setInvestorPct] = useState('');
   // Skip tiering for everyone in this group for the month.
   const [actual, setActual] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -41,14 +43,16 @@ export default function ReturnsTab({ session }) {
   // drops an "actual % for all" flag.
   // Picking a month that's already recorded loads its saved % and setting,
   // so the preview shows what investors get instead of a blank.
-  const existingKey = existing ? `${existing.id}:${existing.pct}:${!!existing.actual}` : '';
+  const existingKey = existing ? `${existing.id}:${existing.pct}:${!!existing.actual}:${existing.investorPct ?? ''}` : '';
   useEffect(() => {
     setPctValue(existing ? String(existing.pct) : '');
     setActual(!!existing?.actual);
+    setInvestorPct(existing?.investorPct == null ? '' : String(existing.investorPct));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, selectedAdmin, existingKey]);
   const n = pctValue === '' ? null : Number(pctValue);
-  const tiered = n == null || Number.isNaN(n) ? null : actual ? n : tieredReturnPct(n);
+  const given = actual || investorPct === '' ? null : Number(investorPct);
+  const gets = n == null || Number.isNaN(n) ? null : groupReturnPct({ pct: n, actual, investorPct: given });
   const alwaysActualCount = users.filter((u) => u.adminPhone === selectedAdmin && u.actualReturn).length;
 
   async function submit(e) {
@@ -56,9 +60,9 @@ export default function ReturnsTab({ session }) {
     if (!selectedAdmin || n == null || Number.isNaN(n)) return;
     setSaving(true);
     try {
-      await api.upsertMonthlyReturn({ adminPhone: selectedAdmin, month, pct: n, actual });
+      await api.upsertMonthlyReturn({ adminPhone: selectedAdmin, month, pct: n, actual, investorPct: given });
       await reload();
-      toast(`${monthLabel(month, true)} saved at ${pct(n)}${actual ? ', actual % for everyone' : ''}`);
+      toast(`${monthLabel(month, true)} saved at ${pct(n)}${actual ? ', actual % for everyone' : given != null ? `, investors get ${pct(given)}` : ''}`);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -80,7 +84,7 @@ export default function ReturnsTab({ session }) {
     }
   }
 
-  const chartRows = [...rows].reverse().slice(-18).map((r) => ({ month: r.month, raw: r.pct, tiered: groupGets(r) }));
+  const chartRows = [...rows].reverse().slice(-18).map((r) => ({ month: r.month, raw: r.pct, tiered: groupReturnPct(r) }));
 
   return (
     <div className="space-y-6">
@@ -107,6 +111,21 @@ export default function ReturnsTab({ session }) {
                 <input required type="number" step="0.01" className="input num" placeholder={existing ? String(existing.pct) : 'e.g. 4.5'} value={pctValue} onChange={(e) => setPctValue(e.target.value)} />
               </Field>
             </div>
+
+            <Field
+              label="Investors get (%), optional"
+              hint={actual ? 'Not used while everyone gets the actual %.' : 'The return passed on to investors. Leave blank to use the tier rule.'}
+            >
+              <input
+                type="number"
+                step="0.01"
+                className="input num disabled:opacity-50"
+                placeholder={actual ? 'Actual %' : n == null || Number.isNaN(n) ? 'Tier rule' : `Tier rule: ${tieredReturnPct(n).toFixed(2)}`}
+                value={actual ? '' : investorPct}
+                disabled={actual}
+                onChange={(e) => setInvestorPct(e.target.value)}
+              />
+            </Field>
 
             {existing && (
               <p className="flex items-center gap-2 text-xs text-amber-200 bg-amber-400/[0.06] ring-1 ring-inset ring-amber-400/20 rounded-lg px-3 py-2">
@@ -136,9 +155,12 @@ export default function ReturnsTab({ session }) {
 
             <div className="rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.06] p-4 grid grid-cols-3 gap-3 text-center">
               <Preview label="You enter" value={n == null || Number.isNaN(n) ? '—' : pct(n)} tone="violet" />
-              <Preview label="Investors get" value={tiered == null ? '—' : pct(tiered)} tone="cyan" />
-              <Preview label="Your spread" value={tiered == null ? '—' : pct(n - tiered)} tone="amber" />
+              <Preview label="Investors get" value={gets == null ? '—' : pct(gets)} tone="cyan" />
+              <Preview label="Your spread" value={gets == null ? '—' : pct(n - gets)} tone="amber" />
             </div>
+            {given != null && gets != null && gets > n && (
+              <p className="text-xs text-amber-200">Investors get more than the month made. The {pct(gets - n)} difference comes out of your profit.</p>
+            )}
             {alwaysActualCount > 0 && !actual && (
               <p className="text-xs text-zinc-500">
                 {alwaysActualCount} investor{alwaysActualCount === 1 ? ' is' : 's are'} set to always get the actual %.
@@ -182,12 +204,13 @@ export default function ReturnsTab({ session }) {
               </thead>
               <tbody>
                 {rows.map((r) => {
-                  const t = groupGets(r);
+                  const t = groupReturnPct(r);
                   return (
                     <tr key={r.id}>
                       <td className="text-zinc-100 whitespace-nowrap">
                         {monthLabel(r.month, true)}
                         {r.actual && <Pill tone="violet" className="ml-2">Actual % for all</Pill>}
+                        {!r.actual && r.investorPct != null && <Pill tone="warn" className="ml-2">Set by you</Pill>}
                         {r.month === thisMonthLocal() && <Pill tone="info" className="ml-2">This month</Pill>}
                       </td>
                       <td className="text-right num text-zinc-400">{pct(r.pct)}</td>
@@ -202,6 +225,8 @@ export default function ReturnsTab({ session }) {
                           onClick={() => {
                             setMonth(r.month);
                             setPctValue(String(r.pct));
+                            setInvestorPct(r.investorPct == null ? '' : String(r.investorPct));
+                            setActual(!!r.actual);
                             window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
                         >
@@ -226,7 +251,7 @@ export default function ReturnsTab({ session }) {
           </div>
         </Panel>
 
-        <Panel kicker="Rules" title="How tiering works" subtitle="Applied automatically to every investor" className="xl:col-span-2">
+        <Panel kicker="Rules" title="How tiering works" subtitle="Applied unless you set what investors get" className="xl:col-span-2">
           <ul className="space-y-2.5">
             {TIERS.map((t) => (
               <li key={t.when} className="rounded-xl bg-white/[0.025] ring-1 ring-inset ring-white/[0.06] px-3.5 py-3">
@@ -240,7 +265,7 @@ export default function ReturnsTab({ session }) {
           </ul>
           <p className="mt-3 text-xs text-zinc-500">The cut-offs are cliffs: a +9% month gives investors exactly +4.5%.</p>
           <p className="mt-2 text-xs text-zinc-500">
-            To skip tiering: turn on <span className="text-violet-300">Give everyone the actual %</span> for a month, or set an investor’s Return rule to Actual % (Investors → open investor).
+            To skip tiering: fill in <span className="text-amber-200">Investors get (%)</span> for a month, turn on <span className="text-violet-300">Give everyone the actual %</span>, or set an investor’s Return rule to Actual % (Investors → open investor).
           </p>
         </Panel>
       </div>
@@ -252,12 +277,6 @@ export default function ReturnsTab({ session }) {
       )}
     </div>
   );
-}
-
-// What investors in the group get for a recorded month (before any
-// per-investor exceptions).
-function groupGets(r) {
-  return r.actual ? r.pct : tieredReturnPct(r.pct);
 }
 
 function Preview({ label, value, tone }) {

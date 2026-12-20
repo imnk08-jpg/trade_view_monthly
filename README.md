@@ -33,7 +33,9 @@ There's no login system for investors — they just enter their phone number.
 Admins share one PIN (set in Admin → Settings). When a phone number that's in
 the admins list is entered on the landing page, a PIN prompt appears. Every
 admin API call sends `x-admin-phone` / `x-admin-pin` headers, validated
-server-side against the shared PIN — there's no session token. This is a
+server-side against the shared PIN — there's no session token. The sign-in is
+kept for a refresh only (and re-checked with the server); typing `/admin`,
+coming back later or reopening the tab asks for the PIN again. This is a
 deliberately lightweight scheme for an internal tool.
 
 ## Data model
@@ -46,10 +48,12 @@ deliberately lightweight scheme for an internal tool.
     specific dates (Users tab → "+ Add Fund").
   - `payouts: [{ id, date, amount, type: 'payout' | 'reinvest' }]` — see
     Payouts & reinvestments below. Set from the Payouts tab.
-- `monthlyReturns`: `{ id, adminPhone, month, pct }` — the admin-entered
+- `monthlyReturns`: `{ id, adminPhone, month, pct, actual, investorPct }` — the admin-entered
   overall % return for their group, one per (admin, month). Set from the
   Returns tab. This raw % is what everything downstream is computed from —
-  there's no automatic feed/strategy calculation anymore.
+  there's no automatic feed/strategy calculation anymore. `investorPct` is the
+  exact % investors get that month (null = use the tiering rule); `actual`
+  gives everyone the raw %.
 - `overrides`: `{ id, userId, month }` — admin-flagged exceptions where a
   given user's return for that month is shown as raw instead of tiered (see
   below). Scoped per user, so two users sharing the same admin can have
@@ -79,6 +83,12 @@ The admin's raw monthly % goes through a fixed tiering rule:
 
 The 3% / -3% cutoffs are cliffs, not marginal bands — a 3.01% month is halved,
 not "3% in full plus half of the remainder." This is by explicit design.
+
+For any month, the admin can instead enter the exact % investors get
+(`investorPct`, Monthly returns → "Investors get"), e.g. 8% made, 5% passed on,
+3% kept. It replaces the tiering rule for that group and month. Priority, highest
+first: fixed ₹ override, actual % (per investor or whole month), `investorPct`,
+tiering rule.
 
 Admins can mark any (user, month) pair as an **override** — set on that
 user's page in the Users tab — which shows that user's raw % for that month

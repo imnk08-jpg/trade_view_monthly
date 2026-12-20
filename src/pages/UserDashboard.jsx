@@ -29,7 +29,7 @@ import {
 } from '../components/ui.jsx';
 import { C } from '../components/chartTheme.js';
 import { inr, pct, monthLabel, dateLabel, todayLocal } from '../lib/format.js';
-import { buildAdminMonthly, buildActualMonths, buildUserMonthlySeries, calculateUserXirr, investedMonths } from '../../shared/returns.js';
+import { buildAdminMonthly, buildActualMonths, buildInvestorPcts, buildUserMonthlySeries, calculateUserXirr, investedMonths } from '../../shared/returns.js';
 
 const RANGES = [
   { value: 6, label: '6M' },
@@ -97,7 +97,11 @@ export default function UserDashboard() {
       rates.fd,
       rates.mf,
       undefined,
-      { userActual: !!viewUser.actualReturn, actualMonths: buildActualMonths(data.monthlyReturns).get(viewUser.adminPhone) }
+      {
+        userActual: !!viewUser.actualReturn,
+        actualMonths: buildActualMonths(data.monthlyReturns).get(viewUser.adminPhone),
+        investorPcts: buildInvestorPcts(data.monthlyReturns).get(viewUser.adminPhone),
+      }
     );
   }, [viewUser, data, adminMonthly, rates]);
 
