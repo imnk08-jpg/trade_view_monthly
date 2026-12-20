@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAdminSession, clearAdminSession } from '../lib/session.js';
+import { api } from '../lib/api.js';
+import { getAdminSession, clearAdminSession, confirmAdmin, isAdminConfirmed } from '../lib/session.js';
 import { BrandMark } from '../components/Brand.jsx';
 import { Avatar, Icon, LiveDot, Skeleton } from '../components/ui.jsx';
 import { AdminDataProvider, useAdminData } from './admin/AdminData.jsx';
@@ -27,16 +28,39 @@ const TABS = [
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const [session, setSession] = useState(undefined);
+  const [unavailable, setUnavailable] = useState(false);
 
+  // Nothing of the console shows until the server has accepted the PIN.
   useEffect(() => {
-    const s = getAdminSession();
-    if (!s) {
-      navigate('/');
-      return;
-    }
-    setSession(s);
+    let left = false;
+    (async () => {
+      const s = getAdminSession();
+      const result = !s ? 'denied' : isAdminConfirmed() ? 'ok' : await confirmAdmin(s, api.checkPhone);
+      if (left) return;
+      if (result === 'ok') setSession(s);
+      else if (result === 'unavailable') setUnavailable(true);
+      else {
+        clearAdminSession();
+        navigate('/', { replace: true });
+      }
+    })();
+    return () => {
+      left = true;
+    };
   }, [navigate]);
 
+  if (unavailable) {
+    return (
+      <div className="min-h-screen grid place-items-center px-5">
+        <div className="glass p-6 max-w-sm text-center space-y-4">
+          <p className="text-sm text-zinc-300">Couldn’t check your sign-in. Check your connection and try again.</p>
+          <button className="btn-ghost" onClick={() => window.location.reload()}>
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!session) return null;
 
   return (
