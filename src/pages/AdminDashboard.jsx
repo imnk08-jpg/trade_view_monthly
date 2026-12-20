@@ -9,6 +9,7 @@ import UsersTab from './admin/UsersTab.jsx';
 import ReturnsTab from './admin/ReturnsTab.jsx';
 import PayoutsTab from './admin/PayoutsTab.jsx';
 import AdminProfitTab from './admin/AdminProfitTab.jsx';
+import BrokerFundsTab from './admin/BrokerFundsTab.jsx';
 import SettingsTab from './admin/SettingsTab.jsx';
 import AdminsTab from './admin/AdminsTab.jsx';
 
@@ -18,6 +19,7 @@ const TABS = [
   { key: 'returns', label: 'Monthly returns', icon: 'percent', blurb: 'Record each month’s overall %' },
   { key: 'payouts', label: 'Payouts', icon: 'wallet', blurb: 'Pay out investor profit' },
   { key: 'profit', label: 'Admin profit', icon: 'chart', blurb: 'What you earn from the spread' },
+  { key: 'brokers', label: 'Broker funds', icon: 'bank', blurb: 'Money held with each broker, month by month' },
   { key: 'admins', label: 'Team', icon: 'shield', blurb: 'Admins who can sign in here' },
   { key: 'settings', label: 'Settings', icon: 'settings', blurb: 'Benchmark rates and admin PIN' },
 ];
@@ -157,6 +159,7 @@ function Console({ session, onLogout }) {
               {current.key === 'returns' && <ReturnsTab session={session} />}
               {current.key === 'payouts' && <PayoutsTab />}
               {current.key === 'profit' && <AdminProfitTab session={session} />}
+              {current.key === 'brokers' && <BrokerFundsTab />}
               {current.key === 'settings' && <SettingsTab />}
               {current.key === 'admins' && <AdminsTab />}
             </div>

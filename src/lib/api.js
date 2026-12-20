@@ -41,6 +41,11 @@ export const api = {
   removeMonthlyReturn: (id) =>
     request(`/api/monthly-returns?id=${encodeURIComponent(id)}`, { method: 'DELETE', admin: true }),
 
+  listBrokerFunds: () => request('/api/broker-funds', { admin: true }),
+  addBrokerFund: (payload) => request('/api/broker-funds', { method: 'POST', body: payload, admin: true }),
+  updateBrokerFund: (payload) => request('/api/broker-funds', { method: 'PUT', body: payload, admin: true }),
+  removeBrokerFund: (id) => request(`/api/broker-funds?id=${encodeURIComponent(id)}`, { method: 'DELETE', admin: true }),
+
   getSettings: () => request('/api/settings'),
   updateSettings: (payload) => request('/api/settings', { method: 'PUT', body: payload, admin: true }),
 

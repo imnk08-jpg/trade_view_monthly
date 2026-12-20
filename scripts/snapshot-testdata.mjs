@@ -12,6 +12,7 @@ const sources = {
   overrides: ['/api/overrides', {}],
   monthlyReturns: ['/api/monthly-returns', {}],
   settings: ['/api/settings', {}],
+  brokerFunds: ['/api/broker-funds', admin],
 };
 
 await fs.mkdir('.testdata', { recursive: true });

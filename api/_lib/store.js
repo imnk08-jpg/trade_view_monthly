@@ -16,7 +16,7 @@ const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, '..', '..', 'data');
 
-const COLLECTIONS = ['users', 'overrides', 'admins', 'settings', 'monthlyReturns'];
+const COLLECTIONS = ['users', 'overrides', 'admins', 'settings', 'monthlyReturns', 'brokerFunds'];
 const JSONBIN_API_KEY = "$2a$10$9VvuvF8bMNFiry/b5nh8duUn6N6f4NaABPpb4CZmFhjQJzDh8Q7c.";
 const HARDCODED_JSONBIN_BINS = {
   users: '6a535723da38895dfe52097f',
@@ -24,6 +24,7 @@ const HARDCODED_JSONBIN_BINS = {
   admins: '6a535768f5f4af5e298395a7',
   settings: '6a53577eda38895dfe520a6b',
   monthlyReturns: '6a535799da38895dfe520ab8',
+  brokerFunds: '6b27474c1b791d55a1ffedbf',
 };
 
 // jsonbin is the real store. DATA_STORE=local switches to JSON files in
@@ -59,6 +60,10 @@ async function writeLocal(name, data) {
 // ---------- jsonbin.io backend ----------
 // Requires JSONBIN_API_KEY and one JSONBIN_BIN_<COLLECTION> env var per
 // collection, e.g. JSONBIN_BIN_USERS, JSONBIN_BIN_TRANSACTIONS, etc.
+
+// jsonbin rejects a blank bin ("Bin cannot be blank"), so an empty list --
+// e.g. after deleting the last entry -- is stored as this marker instead.
+const EMPTY_LIST = { empty: true };
 
 const JSONBIN_BASE = 'https://api.jsonbin.io/v3/b';
 
@@ -113,7 +118,7 @@ async function readJsonbin(name) {
       `jsonbin read failed for ${name}`
     );
     const body = await res.json();
-    const data = body.record ?? (name === 'settings' ? {} : []);
+    const data = name === 'settings' ? body.record ?? {} : Array.isArray(body.record) ? body.record : [];
     readCache.set(name, { data, expiresAt: Date.now() + READ_CACHE_TTL_MS });
     return data;
   })();
@@ -136,7 +141,7 @@ async function writeJsonbin(name, data) {
         'Content-Type': 'application/json',
         'X-Master-Key': JSONBIN_API_KEY,
       },
-      body: JSON.stringify(data),
+      body: JSON.stringify(Array.isArray(data) && data.length === 0 ? EMPTY_LIST : data),
     },
     `jsonbin write failed for ${name}`
   );

@@ -368,6 +368,7 @@ const ICONS = {
       <path d="M16 14h.01" />
     </>
   ),
+  bank: <path d="M3 9l9-6 9 6H3zM5 9v9M10 9v9M14 9v9M19 9v9M3 21h18" />,
   chart: (
     <>
       <path d="M3 3v18h18" />

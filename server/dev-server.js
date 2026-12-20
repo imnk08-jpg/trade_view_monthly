@@ -7,6 +7,7 @@ import usersHandler from '../api/users.js';
 import feedHandler from '../api/feed.js';
 import overridesHandler from '../api/overrides.js';
 import monthlyReturnsHandler from '../api/monthly-returns.js';
+import brokerFundsHandler from '../api/broker-funds.js';
 import settingsHandler from '../api/settings.js';
 import adminsHandler from '../api/admins.js';
 
@@ -30,6 +31,7 @@ app.all('/api/users', safe(usersHandler));
 app.all('/api/feed', safe(feedHandler));
 app.all('/api/overrides', safe(overridesHandler));
 app.all('/api/monthly-returns', safe(monthlyReturnsHandler));
+app.all('/api/broker-funds', safe(brokerFundsHandler));
 app.all('/api/settings', safe(settingsHandler));
 app.all('/api/admins', safe(adminsHandler));
 

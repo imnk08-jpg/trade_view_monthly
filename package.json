@@ -9,6 +9,7 @@
     "dev:api": "node --watch server/dev-server.js",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "node --test tests/*.test.js",
     "seed": "node scripts/seed.js",
     "dev:test": "DATA_STORE=local DATA_DIR=.testdata concurrently -k -n web,api -c blue,green \"vite\" \"node --watch server/dev-server.js\"",
     "testdata:snapshot": "node scripts/snapshot-testdata.mjs"

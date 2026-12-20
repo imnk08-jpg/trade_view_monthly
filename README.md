@@ -55,6 +55,10 @@ deliberately lightweight scheme for an internal tool.
   below). Scoped per user, so two users sharing the same admin can have
   different exception status for the same month.
 - `admins`: `{ phone, name }`
+- `brokerFunds`: `{ id, broker, date, type: 'add' | 'remove', amount, note }` —
+  money moved into or out of each broker. Set from the Broker funds tab;
+  readable by admins only. Monthly balances are worked out from these entries
+  (`shared/brokerFunds.js`), never stored. Doesn't affect investor returns.
 - `settings`: `{ fdRate, mfRate, adminPin }` — defaults only; each investor
   can locally override the FD/MF % shown on their own dashboard for
   comparison purposes (view-only, never saved).
@@ -141,16 +145,18 @@ files are left in place in case that feed gets wired back in later.
 
 ## Switching storage to jsonbin.io
 
-Everything (`users`, `overrides`, `admins`, `settings`, `monthlyReturns`)
-goes through `api/_lib/store.js`. To switch:
+Everything (`users`, `overrides`, `admins`, `settings`, `monthlyReturns`,
+`brokerFunds`) goes through `api/_lib/store.js`. To switch:
 
-1. Create one jsonbin.io bin per collection. Each should start as `[]` (or
-   `{}` for `settings`).
+1. Create one jsonbin.io bin per collection. jsonbin won't save
+   a blank bin, so start each list as `{"empty": true}` (read back as an empty
+   list).
 2. Set env vars (Vercel project settings, or your shell for local testing):
    - `STORAGE=jsonbin`
    - `JSONBIN_API_KEY=<your X-Master-Key>`
    - `JSONBIN_BIN_USERS`, `JSONBIN_BIN_OVERRIDES`, `JSONBIN_BIN_ADMINS`,
-     `JSONBIN_BIN_SETTINGS`, `JSONBIN_BIN_MONTHLYRETURNS`
+     `JSONBIN_BIN_SETTINGS`, `JSONBIN_BIN_MONTHLYRETURNS`,
+     `JSONBIN_BIN_BROKERFUNDS`
 3. Seed `admins` and `settings` once in production so the default admin
    (`7357567373`) and default rates exist there too.
 
@@ -175,9 +181,11 @@ once deployed.
 ## Project layout
 
 ```
-api/                serverless functions (auth, users, monthly-returns, overrides, settings, admins, feed [legacy])
+api/                serverless functions (auth, users, monthly-returns, overrides, broker-funds, settings, admins, feed [legacy])
 api/_lib/           storage + auth helpers shared by the functions above
 shared/returns.js   tiering, proration, valuation, XIRR math -- shared by API and frontend
+shared/brokerFunds.js  monthly balances per broker, entry validation
+tests/              `npm test`
 server/             local Express wrapper that mounts api/*.js for `npm run dev`
 scripts/seed.js     local data bootstrap
 src/                React app (landing, user dashboard, admin panel)
